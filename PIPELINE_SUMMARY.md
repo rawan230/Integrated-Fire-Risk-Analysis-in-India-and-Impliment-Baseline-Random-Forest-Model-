@@ -1,719 +1,313 @@
-# Pipeline Technical Report — India Forest-Fire-Risk Preprocessing
+# Spatial Mapping of Forest Fire in India (2000–2022): Current, Corrected Study — Step-by-Step Documentation
 
-<!-- AUDIT-UPDATE-2026-09-25 -->
-> ### Audit update (2026-09-25)
-> This repository's step was recalculated independently from the raw data in a full end-to-end audit.
-> **Corrected results, reproduction checks and audit code: [`AUDIT_2026-09-25.md`](AUDIT_2026-09-25.md)** and `audit_2026-09-25/`.
-> Earlier text below is kept for the record (it also remains in the git history). Statements superseded by the audit:
->
-> - **'Replicates Biswas's MaxEnt and beats it (0.9576 vs 0.879)'**: 0.9576 cannot be traced to any output, and the comparison is not valid (different population, predictors, labels and AUC definition). A Biswas-style reimplementation gives **0.893 ± 0.009** vs their 0.879 (moderately comparable).
-> - **'RF 0.950 vs CDR 0.751 on the same fold scheme'**: not the same folds, grid, label or features. On CDR-PINO's own cells, splits and covariates, RF scores **0.974** (B1), 0.959 (B2) and 0.980 (A), vs CDR-PINO 0.719 / 0.570 / 0.939.
-> - **Mann–Kendall significance counts**: reproduce, but the tests are invalid (MK on a smoothed or seasonal series). Seasonal Kendall + FDR gives NDVI 3,552,278 greening / 72,305 browning; LST day 2,435,163 cooling; night 2,080,747 warming; DTR 3,273,301 narrowing.
-> - **Fire rasterisation rule `round((lat−f)/e)`**: displaces 74.9% of points by one pixel (it rounds against the edge). The correct rule is `floor`. Correcting it raises RF AUC by +0.006 (all) / +0.011 (forest).
-> - **Feature count**: the v1 parquet has **57** features (61 columns). v2 has 55 (a different set).
-> - **Grid spacing** is 1/120° (≈0.93 km), not 0.01°.
-> - **22 land-cover fractions** come from the 2020 map, inside the label window. v2 uses the 2001 map; the measured leakage effect is small.
-> - **RF 0.9704 / MaxEnt 0.9598** reproduce exactly (v1, all pixels). v2: RF 0.975 all / **0.897 forest pixels** (the primary population, because forest fraction alone gives AUC 0.91).
-> - **MaxEnt 150k subsample**: sensitivity from 50k to 500k gives AUC 0.964 → 0.969 (all) and 0.855 → 0.872 (forest); fit time grows as about n^1.6.
-<!-- AUDIT-UPDATE-2026-09-25 -->
+**Written:** 2026-09-30, v2 only. **Status:** reflects the full audit of 2026-09-24/25 and the current manuscript (`Manuscript_TGRS/main.tex`).
+**Sources used (every number below comes from these, nothing is estimated):**
+`results/FULL_METHODOLOGY_AUDIT.md`, `results/FINAL_MANUSCRIPT_NUMBERS.md`, `results/METHODOLOGY_CHANGELOG.md`,
+`results/BISWAS_VS_CURRENT_COMPARISON.md`, `results/final/FINAL_MODEL_CONFIGURATION.json`, `Manuscript_TGRS/main.tex`.
 
+> **If you read only one thing:** the study asks *"Does a governing equation help? A controlled evaluation."* The honest answer, under controlled conditions, is **no**. The best model is a **Random Forest on 55 corrected predictors**.
 
-Detailed mathematical reference for all 6 preprocessing steps: every feature's
-formula (with every symbol explicitly defined), why it's engineered this way, **why
-this specific method was chosen over other existing methods in the literature**,
-its novelty classification, and its reference. For the audit trail (discrepancies
-found/fixed, citation-confidence flags) see `METHODOLOGY.md`.
+---
 
-**Renumbered 2026-08-17**: FLDAS/land-cover is now Step 4 (was Step 6), integrated
-alignment is now Step 5 (was Step 4), the susceptibility model is now Step 6 (was
-Step 5) — training is genuinely the last step in the real execution order now, not
-an oddly-numbered middle step. Only labels changed, not code or data flow (FLDAS
-always had to run before assembly, regardless of its old number).
+## PART 1 — Big picture and manuscript flow
 
-**Novelty tags**: **[STANDARD]** = established method applied as-is; **[ADAPTED]** =
-established method modified for this project's data/domain; **[NOVEL]** =
-project-original, no literature precedent.
+**Working title:** *Does a Governing Equation Help? A Controlled Evaluation of a Convection-Diffusion-Reaction Physics-Informed Neural Operator for Forest Fire Susceptibility Mapping in India* (IEEE TGRS target).
 
-## Resolution — Every Source, Compared Against Biswas et al. (2025)
+### 1.1 Manuscript section order (as in `main.tex`)
 
-**Corrected 2026-08-18**: the previous "~5km" figure below was explicitly flagged as
-unverified guesswork from prior design notes. It has now been replaced with the real
-number, extracted directly from the user's own copy of the paper: **"these datasets
-were in raster format with a spatial resolution of 0.25° × 0.25°"** — the common grid
-Biswas et al. resampled their forest-fire-occurrence conditioning factors onto for the
-actual MaxEnt run. (Individual source datasets still have their own differing *native*
-resolutions per their Table 2 — e.g. NDVI/LST at 0.05°, FLDAS/GPM at 0.1°, GLDAS at
-0.25°, LULC at 300m — but 0.25° is the resolution their model actually consumes.)
-0.25° ≈ 27.8 km north–south and ≈ 26 km east–west at India's mid-latitude (~20°N,
-where longitude spacing shrinks by cos(20°) ≈ 0.94) — call it **~27 km per axis, ~730
-km² per pixel**, not ~5km/~25km². This makes the resolution gap markedly larger than
-previously stated.
+| § | Section | What it says |
+|---|---|---|
+| Abstract | — | Hypothesis (physics helps) → 3 controls → negative result → corrected pipeline → RF is best |
+| I | Introduction | Biswas et al. (2025) context; Indian regional ML literature; PINN/FNO background; **4 research questions**; 4 contributions |
+| II | Study area & data | Domain, period, grid; fire label + rasterisation equation; predictor table (55 features); Figs. fire density, land cover |
+| III | Methods | Workflow figure → trend/spatial statistics → classical models → CDR operator (equation, architecture, losses, training algorithm) → controlled evaluation design → physical-consistency diagnostic → Biswas reimplementation |
+| IV | Results | National patterns → classical 1 km models → **RQ1** ablation → **RQ2** same-cell classical vs CDR → **RQ3** held-out years vs nulls → **RQ4** does the field solve its PDE → contribution decomposition → Biswas comparison → national map |
+| V | Discussion | Why the equation did not help (4 reasons); implications & minimum reporting standard; pipeline lessons; limitations |
+| VI | Conclusion | Negative result stated plainly; RF best; recommendation of controlled design |
+| App. | Supplement | Biswas importance figure, MaxEnt sample-size sensitivity, sensitivity table |
 
-| Source | Native spatial res. | Native temporal res. | Grid used in this project | vs. Biswas et al. (0.25° ≈ 27km) |
+### 1.2 The four research questions and their answers
+
+| RQ | Question | Answer |
+|---|---|---|
+| RQ1 | Do diffusion / advection / reaction terms beat the *same network without them* under random, spatial, regional, temporal splits? | **No.** Physics is worse on random split and unseen years; indistinguishable from zero on spatial/regional |
+| RQ2 | How does the operator compare with classical models on the *same cells, partitions, covariates*? | **Worse on every track** (RF +0.041 / +0.26 / +0.39) |
+| RQ3 | On held-out years does it beat *covariate-free* baselines? | **No** (0.893 < 0.908 / 0.930) |
+| RQ4 | Does the trained operator satisfy its own equation? | **No** (static field, residual 74–616 × its rate of change) |
+
+### 1.3 Four contributions (as framed now)
+
+1. A controlled test of a physics-informed operator (4 physics configs × 4 tracks × 3 seeds, paired tests, same-cell classical comparison, persistence baselines). Negative for RQ1–3.
+2. A physical-consistency diagnostic (term magnitudes + equation residual).
+3. A reproducible, audited national pipeline (541,545 points, 55 predictors, corrected label, Seasonal Kendall, India-only Moran's I, 2001 land cover, forest-primary evaluation).
+4. A reimplementation of the Biswas et al. MaxEnt protocol on this data, with clear statements of what is and is not comparable.
+
+---
+
+## PART 2 — The pipeline, step by step (data → features → models → evaluation)
+
+Common conventions (unchanged by the audit): study period **2000-11-01 → 2022-12-15** (266 months; capped by ESA-CCI/C3S land cover); dissolved `India_State_Boundary.shp` (raw coords EPSG:3857 → EPSG:4326); common grid **EPSG:4326, 3,641 × 3,504, 1/120° ≈ 0.93 km** (not 0.01°).
+
+### Step 1 — Forest fire points (label source)
+- **Data:** MODIS Collection 6.1 FIRMS archive.
+- **Method:** clip to bounding box → clip to India polygon → drop duplicates (location + date) → keep only points on a **forest LULC class of the same year** (13 forest codes, ESA-CCI/C3S).
+- **Counts (verified):** 2,804,373 → 2,801,347 → 1,599,471 → 1,599,466 → **541,545 forest fire points**.
+- **Filters tested, not applied:** confidence < 30 (4.29 % of points) and type ≠ 0 (0.21 %); removing either changes AUC by < 0.001 → null result, points retained.
+- **Validation:** annual counts vs. Biswas-derived counts **+0.5 % to +2.4 %, r = 0.99996** (2001–2020). MCD64A1 burned area vs. forest-fire counts: Pearson r ≈ 0.93 (forest-masked series; recomputed from saved series, raw not re-extracted).
+- **Corrected rasterisation (the most important fix):** `col = floor((lon − x0)/Δx)`, `row = floor((lat − y0)/Δy)` where (x0, y0) is the **outer pixel edge**. The old `round` rule measured against the edge and shifted 74.9 % of points by one pixel.
+- **Label:** a pixel is positive if it contains ≥ 1 forest fire point in the period → **268,411 positive pixels**; prevalence **6.45 % (all pixels)**, **22.4 % (forest pixels)**.
+
+### Step 2 — NDVI features (MOD13A3.061, 1 km monthly)
+- **Kept (v2):** QA-masked mean NDVI; climatological June NDVI; **Seasonal Kendall τ**; seasonal **Sen slope**; **CVSI** at lag **k\* = 8** (re-selected on training labels only, still 8); **LISA** cluster class.
+- **Dropped (v2):** F3 anomaly-mean (degenerate), F5 residual-mean (≈ 0), F4 (≈ F1, r = 0.99994), θ\* breakpoint indicator (redundant step function of mean NDVI).
+- **Corrected statistics:** Seasonal Kendall + BH-FDR → **3,552,278 greening / 72,305 browning pixels**, median Sen slope **+0.0026 yr⁻¹** (old MK: 3,731,210 / 147,206 — direction robust, counts not). Global **Moran's I = 0.9456** (z = 494.2, p = 0.001).
+- **Data gap disclosed:** 2007-03/04 lack a pixel-reliability layer (handled with VI_Quality MODLAND bits; effect on F1 r = 0.999996).
+- **Sensitivity:** Good-only vs Good+Marginal QA changes F1 by r = 0.989 but loses 39.7 % (vs 8.2 %) of pixel-months → Good+Marginal kept.
+
+### Step 3 — Land surface temperature (MOD11A2.061, 1 km, 8-day)
+- **Kept (v2, 6 features):** climatological level + Seasonal Kendall τ for **day LST, night LST, DTR**.
+- **Corrected trends:** Day **cooling** 2,435,163 px (−0.050 °C/yr); Night **warming** 2,080,747 px (+0.024 °C/yr); DTR **narrowing** 3,273,301 px (−0.077 °C/yr). The old MK counts understated significant pixels by ~6.7× (day) to ~117× (night).
+- **Product caveat:** Biswas used MOD11C3 (0.05°). At 0.05°, 98.5–99.4 % of level variance is retained and AUC changes ≈ 0.
+- **Gaps disclosed:** two incomplete composites (2001-06-26, 2016-02-18).
+
+### Step 4 — FLDAS climate + ESA-CCI land cover
+- **Variables (14 features):** level + Seasonal Kendall τ for air temperature, specific humidity, relative humidity (derived), wind, precipitation, net longwave radiation, soil moisture. Source: FLDAS Noah (0.1°, CHIRPS-forced) → reprojected to the 1/120° grid.
+- **Humidity clarification:** specific humidity **is** a per-pixel predictor (same FLDAS source as Biswas); relative humidity is an *additional* predictor. The old gap document's claim that humidity was only a national scalar was wrong.
+- **Trend result:** air temperature significantly changing at 9,988 / 29,056 pixels (7,620 decreasing) — **reverses** the older "air-temp trend is noise" statement. Specific humidity increasing at 26,373 / 29,056 pixels.
+- **Land cover (22 features):** 21 class fractions + forest fraction, from the **2001** map (before the label window; measured leakage mechanism is weak: forest change +0.019 at fire pixels vs +0.018 at non-fire forest pixels).
+
+### Step 5 — Terrain and accessibility
+- **Terrain (4):** elevation (SRTMGL3 90 m), Horn slope, **sin(aspect), cos(aspect)** (aspect in degrees has a 0/360 discontinuity).
+- **Accessibility (3):** distance to roads / railways / waterways (Geofabrik OSM 2022, GPU Euclidean distance transform). Validated against exact geodesic distances (n = 3,000): RMSE **0.31 / 0.65 / 0.32 km**.
+- **Checks:** Horn vs Zevenbergen–Thorne slope r = 0.9998, ΔAUC 0.0000. A 0.25° DEM gives slopes ~20× smaller (so Biswas's "slope" is a different quantity).
+- **Disclosed:** the OSM source sits outside the project folder.
+
+### Step 6 — Integrated feature table (v2)
+- **File:** `results/recalculated/FEATURE_TABLE_v2.parquet` — 4,160,768 analysis pixels × 60 columns, **55 features**.
+- **Group counts:** Vegetation 6, Surface temperature 6, Climate 14, Terrain 4, Access 3, Land cover 22 = **55**.
+- **Forest population:** 1,197,538 pixels with `forest_frac_2001 > 0`.
+- **Leakage controls in v2:** 2001 land cover; median imputation fitted on training rows only; θ\* dropped; CVSI k\* chosen on training labels (ΔAUC 0.0000). Remaining disclosed items: transductive covariates for the operator (covariates only, never labels) and forest-definitional coupling (non-forest pixels can never be positive → forest population is primary).
+- **All 15 Biswas et al. variable groups** are represented (variable-level parity: climatological levels, not just trends).
+
+### Step 7 — Classical models (RF and MaxEnt) — corrected results
+**Configuration (`FINAL_MODEL_CONFIGURATION.json`):**
+- **Random Forest:** 200 trees, max_depth 25, min_samples_leaf 3, class_weight balanced, max_features sqrt, random_state 42 (validated on a validation split, not chosen on test).
+- **MaxEnt (elapid 1.0.4):** linear + hinge + product (v2 model), β multiplier 4.0 (validation-tuned; grid essentially flat: val AUC 0.9589–0.9592), 150k training rows, cloglog output.
+- **Protocol:** stratified **65/15/20** split by the *corrected* label; thresholds (max-F1) from validation; **test touched once**. Also fitted on the 15 Biswas-equivalent predictors to separate "model family" from "predictor set".
+
+**Track A results (1 km, random split; prevalence 6.45 % all / 22.4 % forest):**
+
+| Model | ROC-AUC all | ROC-AUC forest | AP all | AP forest |
 |---|---|---|---|---|
-| MODIS NDVI (MOD13A3.061) | 1km | Monthly | 1km — **defines** the shared grid | **~27× finer per axis, ~730× finer per pixel area** |
-| MODIS LST (MOD11A2.061) | 1km | 8-day composite → aggregated monthly | 1km (reprojected to NDVI grid) | ~27× finer per axis, ~730× finer per pixel area |
-| ESA-CCI/C3S LULC (forest fraction + 22-class) | 300m | Annual | 1km (area-weighted fractional aggregation, §Step 4/5) | Native 300m is ~90× finer per axis than 0.25°; the aggregated 1km *output* is still ~27× finer, while the aggregation itself (unlike FLDAS below) genuinely averages real sub-pixel detail, not fabricated detail |
-| FLDAS climatic (FLDAS_NOAH01_C_GL_M) | **~11km (0.1°)** | Monthly | 1km (bilinearly interpolated onto the shared grid) | Native ~11km is still **~2.5× finer** than Biswas et al.'s 0.25°/~27km common grid |
-| MODIS active fire (FIRMS, Step 1 label) | 1km nominal | Daily detections, rasterized to the study's monthly cadence | 1km (exact affine lookup, no resampling) | ~27× finer per axis |
+| **RF, 55 features** | **0.975** | **0.897** | 0.720 | 0.721 |
+| MaxEnt, 55 features | 0.967 | 0.866 | 0.663 | 0.664 |
+| RF, Biswas-15 predictors | 0.970 | 0.885 | 0.692 | 0.698 |
 
-**Honest note on FLDAS**: unlike NDVI/LST/LULC — which are genuinely native at
-(or finer than) 1km and are simply *reprojected/aggregated* onto the shared grid
-without inventing information — FLDAS's raw data physically only carries ~11km-scale
-information. The bilinear interpolation used in Step 4's grid-based pipeline
-(and referenced in `Integrated_Analysis`'s stacked feature table) makes FLDAS
-*appear* to sit on the same 1km grid as everything else, but does not create real
-1km-resolution climatic detail — it's a smooth interpolation of a coarser field, not
-new measurement. **This is precisely the reasoning behind the CDR-PINN's gridless
-architecture decision** (`CDR_PINN_Diffusion_Design_v2.md` §3): querying FLDAS at
-its own true ~11km resolution via a differentiable interpolator, rather than
-pre-resampling it onto a shared 1km grid, avoids overstating this variable's actual
-resolution. When this comparison goes into the paper, state NDVI/LST/LULC's ~730×
-pixel-area advantage and FLDAS's genuine ~11km resolution (still ~6× finer per area
-than Biswas et al.'s 0.25° grid) as two separate, honest claims — don't let FLDAS ride
-on the same "~730× finer" framing the other sources earn legitimately.
+**Harder splits (RF, 55 features):**
 
-### What resolution actually means, and why it matters this much
+| Track | Definition | AUC all | AUC forest |
+|---|---|---|---|
+| B1 | 2° spatial blocks, 3 folds (block-carved validation) | 0.959 | 0.838 |
+| B1, MaxEnt | same | 0.956 | 0.828 |
+| B2 | leave-one-region-out (6 k-means regions) | 0.935 | 0.782 |
+| B3 | unseen years (2000, 2008, 2009, 2015) | 0.965 | 0.872 |
+| B3 null | persistence baseline | 0.807 | 0.744 |
 
-**Concretely**: "resolution" is the ground area one pixel represents. A 1km pixel
-covers 1 km²; a 0.25° (~27km) pixel covers roughly 27×27 ≈ **730 km²** — this is why
-linear and areal comparisons diverge (~27× finer *per axis* is ~730× finer *per
-pixel*, i.e. ~730× more independent spatial observations over the same land area).
-This distinction matters because "27× finer" sounds like a modest sharpening but is
-actually a ~730-fold increase in the number of distinct data points describing the
-same country.
+Fold SDs: B1 0.014 / 0.039 (RF), 0.012 / 0.029 (MaxEnt); B2 0.036 / 0.034 (RF).
 
-**Made concrete with this project's own numbers**: Step 5 established national mean
-forest fraction at ~10.2–10.7% of India's ~3.287 million km² land area — roughly
-**335,000–350,000 km² of forest**. At 1km resolution that's on the order of
-**335,000–350,000 individual forest pixels**; at Biswas et al.'s actual 0.25°
-(~730 km²/pixel) working resolution it would be roughly **460–480 pixels** — a ~730×
-difference in how many independent forest observations the model ever sees, not an
-abstract ratio.
+**Reading:** spatial transfer costs ~0.06 (forest AUC 0.897 → 0.838) and regional transfer ~0.115 (→ 0.782).
 
-**Why this specifically matters for *fire* risk, not just "more data is better" in
-general**:
+**MaxEnt sample size (is the RF–MaxEnt gap a subsampling artefact? No):**
 
-1. **Fire processes are physically local.** Fuel continuity, canopy gaps, and
-   forest-edge effects — the things that actually determine whether a fire spreads
-   or self-extinguishes — operate at scales of tens of meters to a few kilometers,
-   not tens of kilometers. A 5km pixel averaging across a mix of dense forest,
-   cropland, and cleared land produces a value that describes *none* of those land
-   covers accurately — a small, genuinely high-risk forest fragment gets diluted
-   into a "medium" pixel alongside the cropland surrounding it. This is precisely
-   the physical justification behind the CDR-PINN's spatially-varying diffusion
-   coefficient `D(x,y)` (`CDR_PINN_Diffusion_Design_v2.md` §7) — modeling
-   sub-regional heterogeneity in fuel continuity is meaningless if the underlying
-   data resolution is already coarser than the heterogeneity itself.
+| Rows | AUC all / forest | Fit time |
+|---|---|---|
+| 50k | 0.9640 / 0.855 | 150 s |
+| 100k | 0.9663 / 0.863 | 510 s |
+| 150k (used) | 0.9672 / 0.867 | 1,130 s |
+| 300k | 0.9680 / 0.870 | 3,411 s |
+| 500k | 0.9685 / 0.872 | 7,303 s |
 
-2. **Label quality degrades at coarse resolution, not just feature quality.** This
-   project's 541,545 fire points are individually geolocated. At 1km, a fire point
-   labels roughly the 1 km² it actually occurred in. At 5km, many spatially-distinct
-   fires collapse into the same pixel, and that pixel's "fire" label now describes a
-   25 km² area where the fire may have burned a small fraction of it — the
-   NDVI-fire relationship F9 fits (a fine-grained breakpoint in fire probability
-   against NDVI) would be substantially washed out, because the fire label itself
-   becomes spatially imprecise before the vegetation feature is even considered.
+Seed SD ≤ 0.0004; gain from 150k → 500k is +0.0015 / +0.006; fit time ~ n^1.6, so 1M and the full 2.7M rows were not run.
 
-3. **Statistical power**: more independent spatial samples over the same land area
-   means more effective training data for the same underlying phenomenon, and a
-   sharper achievable decision boundary — part of why this project's models reach
-   ROC-AUC ~0.967 is that the fire label and the vegetation/climate features are
-   both resolved finely enough to actually correlate at the pixel level, rather
-   than being pre-smoothed into a weaker relationship before modeling even starts.
+**Calibration:** RF v2 ECE 0.064 (all) / 0.219 (forest); MaxEnt v2 ECE 0.015 / 0.054. Hence the RF output is a **relative score, not a probability**. No calibrated uncertainty estimate was established.
 
-4. **Operational relevance**: a fire-risk map is meant to inform real decisions —
-   where to position watch resources, where to prioritize fuel management. Indian
-   forest management units (ranges, beats) are frequently smaller than a single
-   25 km² (5km) pixel, meaning a coarser map cannot resolve risk at the scale
-   decisions actually get made at; a 1 km² pixel is much closer to that operational
-   scale.
+### Step 8 — The CDR-PINO (physics-informed neural operator)
 
-**Temporal resolution, briefly**: monthly aggregation (used throughout this
-pipeline for climatology/anomaly/trend) smooths out short, sharp events — a 3-day
-heatwave that critically dries fuel could be invisible in a monthly mean. This is a
-real, acknowledged tradeoff, not resolved in this pipeline (the fire label itself is
-available at daily granularity from FIRMS, but the climatic/vegetation drivers are
-only meaningfully computable at monthly cadence given the source products'
-own native temporal resolution — MOD13A3 is monthly-composited, FLDAS is
-monthly-native). Worth naming explicitly as a limitation if the paper's discussion
-section addresses what finer temporal resolution could add.
+**8a. Governing equation (as implemented).** Latent logit field u, susceptibility s = σ(u):
+
+∂u/∂t = D(x,t) ∇²u − v(x)·∇u + ρ(x,t) σ(u)(1−σ(u)), with u(x,0)=0 and a zero-flux boundary.
+
+- **Diffusion** D = softplus( f_D(NDVI, forest fraction) − softplus(w)·NDVI′ ) — biophysical/climatic.
+- **Advection** v = softplus(c)·∇E — upslope transport from elevation.
+- **Reaction** ρ = softplus( f_ρ(dryness Q, NDVI, slope S, road distance R) ) — ignition pressure/human activity.
+- f_D: MLP 2-12-12-1 (tanh); f_ρ: MLP 4-12-12-1 (tanh); w, c scalars.
+- Analytical properties (bounded, parabolic, Lipschitz reaction → global existence/uniqueness) concern the **equation only**; RQ4 tests the *trained network*.
+
+**8b. Architecture (FNO2d, 1,054,613 parameters).** Input 8 channels on a 256 × 256 grid (~12 km, **22,542 valid cells**, 266 months): state u_t + 7 covariates (mean NDVI, NDVI anomaly, forest fraction, monthly dryness, slope, distance to roads, elevation). Lift 8→32, **4 Fourier layers** (16 × 16 modes + 1×1 skip, GELU), projection 32→32→1. Output u_{t+1} = 𝒢_θ(u_t, a_t).
+
+**8c. Residual and loss.** r = (u_{t+1}−u_t) − D∇²ū + v·∇ū − ρσ(ū)(1−σ(ū)), ū = midpoint state, spherical spectral derivatives on a symmetric extension. Loss = data (class-weighted BCE + pooled terminal BCE) + PDE MSE + boundary |∇u|² + IC; weights adapted by gradient-norm balancing every 5 windows. Training windows of 24 months (truncated BPTT).
+
+**8d. What differs between the manuscript text and the code (disclosed in the audit):**
+- "Fisher–KPP" label is mathematically wrong (reaction on the logit).
+- Boundary loss penalises |∇u|², not ∂u/∂n.
+- **IC loss is identically 0** (u₀ = 0 is imposed exactly).
+- The loss-weight formula in the older text differs from the code (the manuscript now uses the code's rule).
+- The diffusion form is non-conservative.
+
+**8e. One unified protocol (v2).** AdamW, lr 1e-3, weight decay 0 (validation-selected), ReduceLROnPlateau (factor 0.5, patience 2 checks), up to 80 epochs, early stopping on **validation AUC** every 5 epochs (patience 4 checks), best-checkpoint restore. **Seeds 42, 43, 44.** Validation is block-carved for B1/B2 and year-carved for B3. **102 runs** in total. Environment: `cdr_pinn_env` (torch 2.11.0 + CUDA 12.8, RTX PRO 4500 Blackwell).
+
+### Step 9 — Controlled evaluation design (the study's core)
+
+| Control | Purpose |
+|---|---|
+| Same network **without physics** (none) | isolates the effect of the equation (RQ1) |
+| Physics ladder: none / D / D+A / D+A+R(full) | which term, if any, helps |
+| Classical RF, MaxEnt, LogReg on **CDR's own 12 km cells, partitions and 7 covariates** | isolates model family (RQ2) |
+| Same, with 12 km aggregates of the 55 predictors | isolates predictor set |
+| Persistence nulls: per-cell training-year frequency; same-calendar-month frequency | interpretability of temporal skill (RQ3) |
+| Term magnitudes + residual of trained checkpoints | physical consistency (RQ4) |
+| DeLong (tracks A, B3); spatial block bootstrap (123 blocks, 300 resamples) for B1/B2 | paired significance |
+
+**Tracks:** A = random 65/15/20 cells (prevalence 42 %); B1 = 2° blocks, 3 folds; B2 = 6 k-means regions held out; B3 = held-out years 2000/2008/2009/2015 (validation 2001/2012/2013/2020), cell-month level (prevalence 2.46 %), terminal label rebuilt from training months only (the old pooled label leaked test years; effect only +0.0006).
 
 ---
 
-## Why feature engineering matters here
+## PART 3 — Results with the corrected numbers
 
-A raw satellite pixel (an NDVI value, a temperature reading) tells you almost
-nothing about fire risk by itself — a moderate NDVI reading could mean healthy
-grassland or drought-stressed forest. Fire risk is driven by **deviations from
-normal**, **directional change over decades**, **accumulated stress**, and
-**spatial context** — none of that is present in a raw pixel value. Every feature
-below exists to extract one specific piece of that signal, and for every one there
-were other ways it could have been engineered — the comparisons below explain why
-the ones used here were chosen.
+### 3.1 RQ1 — Physics vs. no physics (mean of 3 seeds, 12 km, all cells)
 
----
+| Track | No physics | Diffusion | Diff + Adv | Full CDR | Full − none (paired) |
+|---|---|---|---|---|---|
+| A random | **0.945** ± 0.002 | 0.924 | 0.939 | 0.939 ± 0.002 | −0.005 / −0.007 / −0.006 (DeLong p < 0.02, every seed) |
+| B1 spatial blocks | 0.724 | 0.642 | **0.730** | 0.718 | CIs include 0 (all seeds) |
+| B2 regions | **0.614** | n/a | n/a | 0.570 | CIs include 0 (p ≈ 0.06–0.87) |
+| B3 unseen years | **0.904** | 0.886 | 0.894 | 0.893 | −0.010 / −0.009 / −0.014 (replicated) |
 
-## Step 1 — Fire Point Extraction (ground truth)
+- Forest-cell ordering is the same (A: 0.910 none vs 0.898 full; B3: 0.848 vs 0.833).
+- Diffusion alone is the weakest wherever trained; advection recovers most of the loss.
+- **Cost:** physics raises training time 2.3–2.4×.
+- **No physics configuration beats no physics.**
 
-**Method**: point-in-polygon test against the dissolved India state boundary Ω,
-```
-inside(p) = shapely.contains_xy(Ω, lon_p, lat_p)
-```
-**Definitions**: `p` = a candidate fire detection; `Ω` = the dissolved India state
-boundary polygon (not the country boundary, which has ~60 degenerate sliver
-polygons near the Palk Strait); `lon_p, lat_p` = the point's coordinates.
+### 3.2 RQ2 — Classical models on CDR's own cells and covariates (all / forest cells)
 
-Forest classification via exact affine grid indexing:
-```
-row = round((lat_p − lat₀) / Δlat),   col = round((lon_p − lon₀) / Δlon)
-```
-**Definitions**: `(lat₀, lon₀)` = the LULC grid's own origin coordinate (its
-first `[0,0]` cell's center); `(Δlat, Δlon)` = the grid's pixel step size in
-degrees, read directly from the source NetCDF's own coordinate arrays; `row, col`
-= the resulting integer pixel indices, clamped to `[0, grid_height−1]` /
-`[0, grid_width−1]`.
+| Track | CDR full | CDR none | LogReg | MaxEnt | **RF** |
+|---|---|---|---|---|---|
+| A | 0.939 / 0.897 | 0.945 / 0.910 | 0.924 / 0.874 | 0.958 / 0.927 | **0.980 / 0.950** |
+| B1 | 0.719 / 0.701 | 0.724 / 0.702 | 0.919 / 0.869 | 0.950 / 0.917 | **0.974 / 0.936** |
+| B2 | 0.570 / 0.569 | 0.614 / 0.635 | 0.872 / 0.835 | 0.845 / 0.824 | **0.959 / 0.916** |
 
-**Why exact polygon clip vs. a bounding box**: a bbox clip is a single comparison
-per point (`lon_min≤lon≤lon_max` etc.) — much cheaper, but for India's actual shape
-it would include ~1.2M extra points from Sri Lanka, Nepal, Bangladesh, Myanmar, and
-Pakistan (all inside the natural bounding rectangle of India's mainland). The exact
-polygon test costs more per point but is the only way to get a correct label set —
-not a tradeoff worth making at this ground-truth stage.
+- RF beats CDR by **0.041 (A), 0.26 (B1), 0.39 (B2)**; even logistic regression beats it by 0.20 (B1) and 0.30 (B2).
+- Using 12 km aggregates of all 55 predictors changes classical scores by ≤ 0.01 (RF 0.981 / 0.976 / 0.953) → the covariate set is **not** what limits spatial transfer; the operator's spatial transfer is the weakness.
 
-**Why affine-index lookup vs. a spatial join** (e.g. GeoPandas `sjoin`): a spatial
-join tests each point against a spatial index of polygons/pixels — general-purpose,
-but slow at scale (500k+ points × per-year rasters) and introduces a tolerance
-parameter (how close counts as "inside"). Affine indexing is `O(1)` per point,
-exact (no tolerance), and deterministic — appropriate specifically because both the
-points and the raster share a known, regular coordinate system, which a generic
-spatial join doesn't assume or exploit.
+### 3.3 RQ3 — Unseen years vs. covariate-free baselines (cell-months, prevalence 2.46 %)
 
-**Result**: 2,804,373 raw detections → 1,599,466 in-India (dedup'd) → **541,545
-forest fires**. Forest = 13 ESA-CCI/C3S LCCS codes. **[ADAPTED]** — class scheme
-follows Sannigrahi et al. (2018) as cited in Biswas, Mahato & Joshi (2025),
-*Environ. Sci. Pollut. Res.*, 32(8):4856–4878, DOI:10.1007/s11356-025-35982-8
-[cite-confirmed]; the exact-polygon clip and affine lookup are this project's own
-implementation.
+| Model | AUC (all) | AUC (forest) |
+|---|---|---|
+| Per-cell training-year frequency (null) | 0.908 | 0.857 |
+| Same-calendar-month frequency (null) | **0.930** | 0.920 |
+| CDR-PINO, no physics | 0.904 | — |
+| CDR-PINO, full | 0.893 | — |
+| RF on monthly covariates | 0.902 | — |
+| RF on monthly covariates + month | **0.972** | — |
 
----
+The operator's temporal skill is *below what location and season already give*. The "temporal generalisation is CDR-PINO's advantage" claim is **withdrawn**.
 
-## Step 2 — NDVI Features (9 features)
+### 3.4 RQ4 — Physical consistency of the trained field (track A, seed 42)
 
-**Grid**: 3641×3504 px, EPSG:4326, ~0.01°/1km. **Time axis**: `T=266` months —
-derived as the count of calendar months from Nov 2000 to Dec 2022 inclusive
-(Nov 2000 is month 1, Dec 2022 is month 266; `(2022−2000)×12 + (12−11) + 1 = 266`).
-Source: MOD13A3.061 monthly 1km NDVI.
+| Config | Median \|∂ₜu\| (month⁻¹) | Share adv. | Share react. | Share diff. | Residual ratio |
+|---|---|---|---|---|---|
+| None | 0.0016 | 0.98 | 0.02 | 0.003 | 616 |
+| D | 0.0003 | 0.83 | 0.16 | 0.002 | 224 |
+| D+A | 0.0002 | 0.83 | 0.17 | 0.0004 | 74 |
+| D+A+R | 0.0003 | 0.91 | 0.09 | 0.0004 | 78 |
 
-### F1 — QA-filtered NDVI mean
-```
-F1(i,j) = (1/n) Σ_t NDVI(t,i,j),   t over months where QA(t,i,j) ∈ {Good, Marginal}
-```
-**Definitions**: `i,j` = pixel row/column indices; `t` = month index, `t∈{1,...,T}`;
-`NDVI(t,i,j)` = the raw NDVI value at that pixel-month; `QA(t,i,j)` = the MOD13A3
-`pixel_reliability` quality flag for that pixel-month (categories: Good, Marginal,
-Snow/Ice, Cloudy, Fill); `n` = count of pixel-months passing the QA filter for
-pixel `(i,j)` (varies per pixel due to persistent cloud cover in some regions).
+The field is **effectively static** despite strongly seasonal fire; diffusion is ≤ 0.3 % of the right-hand side; advection mostly routes elevation. The optimiser meets the data loss with a near-static map and leaves the residual unresolved.
 
-**Why QA-filtered mean vs. using all pixels unconditionally**: cloud- and
-snow-contaminated NDVI readings are not random noise — they're systematically
-biased (clouds read as artificially low NDVI, snow as near-zero), so including them
-would not average out, it would drag the mean down in exactly the pixels where
-cloud cover is heaviest (often high-elevation/monsoon-heavy regions), confounding
-genuine low vegetation with data-quality artifacts. **Why simple mean vs. gap-filling/
-smoothing** (e.g. harmonic regression, Savitzky-Golay filtering, common in NDVI
-time-series literature for producing a smooth, gap-free curve): those methods
-interpolate a continuous curve suited to phenological analysis (e.g. detecting
-green-up dates); this project instead separates that job explicitly across F2–F5
-(climatology, anomaly, trend, residual), so F1 only needs to answer "what's the
-typical value here," where a direct filtered mean is simpler, more transparent, and
-avoids a smoothing-bandwidth hyperparameter with no principled way to set it at
-national/multi-decade scale. **[STANDARD]** NDVI: Rouse, Haas, Schell & Deering
-(1974), NASA SP-351, 3010–3017 [cite-confirmed].
+### 3.5 Where do the accuracy differences come from? (paired ΔAUC, all / forest)
 
-### F2 — Climatology
-```
-μ̄(i,j,m) = mean{ NDVI(y,m,i,j) : y ∈ [2001,2020] },   m = 1..12
-```
-**Definitions**: `y` = calendar year; `m` = calendar month (1=January, ..., 12=
-December); `μ̄(i,j,m)` = the baseline/"normal" NDVI for pixel `(i,j)` in calendar
-month `m`, averaged over the 20-year baseline window 2001–2020 (2000 excluded as a
-partial year; 2021–2022 excluded to leave an independent out-of-baseline period).
+| Source | Effect |
+|---|---|
+| Model family: RF − MaxEnt (Biswas-15) | +0.025 / +0.067 |
+| Model family: RF − MaxEnt (55 features) | +0.008 / +0.031 |
+| 55 features − Biswas-15 (RF) | +0.005 / +0.012 |
+| 55 features − Biswas-15 (MaxEnt) | +0.022 / +0.048 |
+| 55 features − CDR's 5 static covariates (RF) | +0.017 / +0.071 |
+| Trend group (Seasonal Kendall/Sen) | +0.001 / +0.006 |
+| Land-cover group | +0.003 / +0.008 |
+| Terrain group | −0.0001 / −0.0006 (redundant) |
+| Physics terms (full − none) | −0.006 (A); n.s. (B1, B2); −0.011 (B3) |
+| CDR-PINO − RF, same cells & covariates | −0.041 (A) |
 
-**Why per-calendar-month empirical mean vs. a single grand mean**: a single
-whole-series mean would treat a wet-season June and a dry-season January as
-directly comparable, erasing the seasonal cycle that's the actual reference point
-for detecting anomalies. **Why empirical mean vs. a smooth harmonic/Fourier-fit
-climatology** (fitting e.g. a 1st/2nd-harmonic sinusoid to the annual cycle, common
-in longer-record climate-normal literature): a harmonic fit assumes the seasonal
-cycle is smoothly sinusoidal, which understates sharp monsoon-onset transitions
-typical of Indian vegetation phenology; the empirical per-month mean makes no shape
-assumption at all. **[STANDARD]** — climatological-normal methodology, standard in
-remote-sensing anomaly detection generally.
+**Attribution:** accuracy differences come from the **model family** and the **predictor set**, not from physics or operator structure.
 
-### F3 — Anomaly
-```
-δ(t,i,j) = NDVI(t,i,j) − μ̄(i,j, month(t))
-```
-**Definitions**: `δ` = the anomaly value (can be negative or positive);
-`month(t)` = the calendar month corresponding to time index `t`.
+### 3.6 Comparison with Biswas et al. (2025)
 
-**Why raw departure vs. a standardized (z-scored) anomaly** (dividing by the
-pixel's own standard deviation, the convention behind indices like SPI for
-precipitation): precipitation varies over orders of magnitude between regions, so
-standardizing is necessary before comparison; NDVI is already a bounded,
-directly-comparable ratio (`[-1,1]`, empirically `[-0.2,1.0]` here) — dividing by σ
-would instead *suppress* the raw magnitude signal in low-variance pixels (e.g.
-persistently dense evergreen forest, where even a small absolute NDVI drop can be
-ecologically meaningful) while inflating it in naturally noisy pixels. **[STANDARD]**.
+| Result | Biswas et al. | This study | Comparability |
+|---|---|---|---|
+| Test AUC under Biswas-style protocol (0.25°, 15 predictors, 2020 presences, MaxEnt, 10 random 75/25 splits) | 0.879 | **0.893 ± 0.009** (range 0.877–0.912); train 0.902 ± 0.003 vs their 0.894 | Moderate (5 data sources differ; their 2,439 presences unexplained — we get 1,292 unique cells) |
+| Pixel-level RF (1 km) | not reported | 0.975 all / 0.897 forest | **Not comparable** |
+| NDVI importance | 22.3 % | 19.0 % | reproduced |
+| Air temperature | 13.1 % | 13.2 % | reproduced |
+| LST night / day | 10.1 / 9.6 % | 14.3 / 8.1 % | roughly |
+| Slope | 5.6 % | 5.8 % | limited (scale-dependent) |
+| Specific humidity | 13.0 % | 3.1 % | **not reproduced** |
+| Elevation | 2.4 % | 10.7 % | not reproduced |
+| r(NDVI, fire density) | 0.43 | 0.456 | agrees |
+| r(wind, fire density) | −0.32 | −0.363 | agrees |
+| r(slope, fire density) | 0.40 | 0.223 | weaker |
 
-### F4/F5 — Trend & Residual (classical 2×12-MA decomposition)
-```
-Trend(t) = Σ_{k=−6}^{6} w_k · x(t+k) / Σ_{k=−6}^{6} w_k
-w = [0.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0.5]          (13 taps, k=−6..6)
-Detrended(t) = NDVI(t) − Trend(t)
-Seasonal(m) = mean{ Detrended(t) : month(t) = m }         (over the full 266 months)
-Residual(t) = Detrended(t) − Seasonal(month(t))
-NDVI(t) = Trend(t) + Seasonal(month(t)) + Residual(t)     (classical additive model)
-```
-**Definitions**: `k` = the moving-average lag offset (−6 to +6 months around `t`);
-`w_k` = the tap weight for offset `k` (half-weight, 0.5, at the two endpoints
-`k=±6`, full weight 1 elsewhere — the standard centered-MA taper that avoids
-double-counting when the window length equals the seasonal period, 12); F4 = the
-time-mean of `Trend(t)` over all valid `t`; F5 = the time-mean of `Residual(t)`.
-Undefined for the first/last 6 months (254/266 valid).
+Also noted from their paper: the text says 70/30 but the counts (1,830/609) imply 75/25; their group totals (33.9/26.1/10.8/9.7 %) are permutation importances though labelled contributions. Ranking differences are mostly a **model-family** effect (Biswas-15 MaxEnt ordering — NDVI ≫ LST night > LST day > elevation > specific humidity — is the closest to theirs).
 
-**Why classical 2×12-MA vs. STL** (Seasonal-Trend decomposition using Loess,
-Cleveland et al. 1990 — the standard modern alternative): STL fits a locally-weighted
-smoother with a tunable bandwidth, adapting to slowly-changing seasonal shape and
-producing a smoother trend — but at the cost of a bandwidth hyperparameter with no
-principled default at national/4M-pixel/266-month GPU scale, and a less transparent,
-harder-to-audit trend estimate. The classical fixed-weight MA has no tunable
-parameter, is exactly reproducible, and is fast enough to run on the full grid on
-GPU — the simplicity is a deliberate tradeoff against STL's smoother but
-harder-to-justify-at-scale output. **Why not simple linear detrending** (fit one
-straight line per pixel): would force a strictly monotonic trend shape, missing
-multi-year reversals (e.g. drought followed by recovery) that a moving-average
-trend can follow. **[STANDARD]** decomposition family reference: Cleveland,
-Cleveland, McRae & Terpenning (1990), *J. Official Statistics*, 6(1):3–73
-[cite-verify — this project uses the simpler classical MA, not full STL/loess].
+**Recommended sentence:** *"Under a Biswas-style protocol reimplemented with this study's data, test ROC-AUC was 0.893 ± 0.009, compared with 0.879 reported by Biswas et al. (2025) under their own data. The pixel-level ROC-AUCs of this study (0.975 over all pixels; 0.897 over forest pixels) are not comparable with Biswas et al.'s presence–background AUC."*
 
-### F6 — Mann-Kendall trend τ (on the Trend component)
-```
-S = Σ_{lag=1}^{T−1} Σ_i sign(x_{i+lag} − x_i)
-τ = S / [n(n−1)/2]
-Var(S) = n(n−1)(2n+5)/18
-z = (S∓1)/√Var(S),   p = 2·(1 − Φ(|z|))
-```
-**Definitions**: `x` = the Trend(t) series being tested (not raw NDVI); `sign(·)` =
-`+1` if positive, `−1` if negative, `0` if zero; `S` = the Mann-Kendall statistic
-(net count of increasing vs. decreasing pairs across every lag, not just lag-1);
-`n` = count of valid (non-NaN) observations for that pixel (requires `n≥10`); `τ` =
-Kendall's tau, in `[−1,1]`, the trend-direction/strength estimate; `Var(S)` = the
-variance of `S` under the null hypothesis of no trend; `z` = the standardized test
-statistic (with the `∓1` continuity correction); `Φ(·)` = the standard normal CDF;
-`p` = the two-sided p-value.
+**Genuine extensions over Biswas et al.:** longer record (2000–2022), corrected fire label, valid trend statistics, spatial/regional/temporal validation, leakage audit, forest-only evaluation, calibration reporting, a reproducible numerical chain, and the controlled physics test.
 
-**Why Mann-Kendall vs. ordinary least-squares (OLS) linear-regression slope**: OLS
-assumes normally-distributed, homoscedastic residuals and a strictly linear trend
-shape — assumptions routinely violated by ecological time series with outliers
-(extreme drought years) and non-linear trajectories. Mann-Kendall is
-**non-parametric**: it only asks whether later values tend to exceed earlier ones,
-making no distributional assumption and remaining robust to outliers and moderate
-non-linearity — the standard choice in environmental/climate trend literature for
-exactly this reason. **Why normal-approximation p-value vs. an exact permutation
-test**: the exact distribution of `S` is only tractable to compute directly for
-small `n`; at `n` up to 266 the normal approximation is standard practice and
-computationally required at this pixel count (4M+ pixels). **[STANDARD]**: Mann
-(1945), *Econometrica*, 13(3):245–259; Kendall (1975), *Rank Correlation Methods*,
-Griffin [both cite-confirmed]. (Not currently paired with Sen's slope estimator —
-a natural, standard companion statistic that would give a trend *magnitude* in
-NDVI-units/decade alongside τ's direction/strength; a defensible future extension,
-not computed here.)
+### 3.7 Sensitivity analyses (all null unless stated)
+FIRMS confidence/type filters (|ΔAUC| ≤ 0.0006), NDVI QA level, LST at 0.05°, slope algorithm, slope from a 0.25° DEM, B3 label leakage (+0.0006): null. MaxEnt sample size: small monotone effect. **Not tested:** CDR loss weights and spectral modes, alternative climate sources. **Not testable / not done:** resolution independence, zero-shot super-resolution, instance-wise fine-tuning (future work).
 
-### F7 — CVSI: Cumulative (Pre-Fire) Vegetation Stress Index — **[NOVEL]**
-```
-CVSI(t,k) = Σ_{lag=1}^{k} max(−δ_{t−lag}, 0)
-k* = argmax_k I(Y; CVSI_k)
-```
-**Definitions**: `k` = the trailing window length in months; `max(−δ,0)` = the
-stress contribution of one month (zero if that month was wetter/greener than
-normal, `−δ` i.e. positive if drier); `I(Y;CVSI_k)` = mutual information between
-the real fire/no-fire label `Y` and quantile-binned (10 bins) `CVSI_k` values,
-computed on a balanced case-control sample; `k*` = the lag maximizing that mutual
-information, found by sweeping `k=1..12`.
-
-**Why CVSI vs. the Standardized Precipitation Index (SPI) / SPEI family** (the
-established drought-index alternatives): SPI/SPEI require precipitation (and for
-SPEI, potential evapotranspiration) as direct inputs and are defined over fixed,
-literature-conventional windows (1/3/6/12 months); CVSI is NDVI-native (uses the
-vegetation response itself, not a separate meteorological proxy for it) and its
-window length is *fit directly against this project's real fire labels* via mutual
-information, rather than assumed from convention. **Why cumulative one-directional
-stress vs. a plain rolling-sum of the anomaly** (`Σδ` over the window, without the
-`max(·,0)` floor): a plain rolling sum lets wet months cancel out dry ones,
-diluting the accumulated-drought signal the feature is specifically meant to
-isolate — `max(−δ,0)` deliberately keeps CVSI monotonically non-decreasing with
-drought severity and blind to wet-month "credit." **No literature precedent exists
-for this exact index** — it is a genuine methodological contribution of this
-project. Result: **k\*=8** (MI peaks 0.01246, confirmed interior optimum after
-extending the original k=1..6 sweep to k=1..12). General MI reference: Cover &
-Thomas (2006), *Elements of Information Theory* (2nd ed.), Wiley [cite-confirmed]
-— not a citation for CVSI itself.
-
-### F8 — LISA cluster map
-```
-I = (N/W) · [Σ_i Σ_j w_ij(x_i−x̄)(x_j−x̄)] / Σ_i(x_i−x̄)²                (global)
-I_i = [(x_i − x̄) / m₂] · Σ_j w_ij(x_j − x̄),   m₂ = Σ_i(x_i−x̄)²/N        (local)
-```
-**Definitions**: `x_i` = the value (forest-cover indicator) at coarse cell `i`;
-`x̄` = the grid mean; `N` = total coarse-cell count; `w_ij` = the spatial weight
-between cells `i,j` (1 if queen-contiguous neighbors — sharing an edge or corner —
-0 otherwise, row-standardized); `W` = `Σ_i Σ_j w_ij`, the sum of all weights; `I` =
-global Moran's I (single national value, measures overall spatial autocorrelation);
-`I_i` = local Moran's I for cell `i`; `m₂` = the sample variance of `x`. Local
-results are categorized into quadrants — High-High (dense forest cluster),
-Low-Low (sparse/degraded cluster), High-Low (forest fragment in sparse
-surroundings), Low-High (isolated dense patch) — filtered to `p_sim<0.05` via 199
-conditional permutations.
-
-**Why Local Moran's I vs. Getis-Ord Gi\*** (the other standard local
-spatial-statistics alternative): Gi\* identifies *hot/cold spots* — clusters of
-consistently high or low values — but cannot distinguish a forest *fragment*
-(a high-value cell surrounded by low-value neighbors) from a low-value cell in a
-low-value neighborhood; Local Moran's I's four-quadrant output specifically
-separates similarity clusters (HH/LL) from spatial *outliers* (HL/LH), and the
-HL category — an isolated forest patch or edge — is exactly the
-wildland-urban-interface-style fragmentation signal relevant to fire risk that
-Gi\* would not surface on its own. **[STANDARD]**: Moran (1950), *Biometrika*,
-37(1/2):17–23; Anselin (1995), *Geographical Analysis*, 27(2):93–115 [both
-cite-confirmed].
-
-### F9 — NDVI–fire breakpoint threshold
-```
-P(fire=1 | NDVI=x) = σ(a₁+b₁x)   if x ≤ θ
-                    = σ(a₂+b₂x)   if x > θ
-NLL(a₁,b₁,a₂,b₂,θ) = −Σ_n [y_n·log(p_n) + (1−y_n)·log(1−p_n)]
-```
-**Definitions**: `σ(·)` = the logistic sigmoid; `θ` = the breakpoint NDVI value
-being estimated; `(a₁,b₁)`/`(a₂,b₂)` = the intercept/slope of the fire-probability
-response curve below/above `θ` respectively; `y_n∈{0,1}` = the real fire label for
-sample `n`; `p_n` = the model's predicted fire probability for sample `n`; fit by
-minimizing NLL jointly over all five parameters via Nelder-Mead, 25-point
-multi-start over the 10th–90th percentile of sampled NDVI, **θ bounded to the
-physically valid NDVI range** (fixed 2026-08-10), on a balanced ≤100k+100k
-case-control sample, both nationally and per biogeographic zone.
-
-**Why a fitted piecewise-logistic vs. a ROC/Youden's-J optimal cutpoint** (the
-common alternative for "find the best threshold"): Youden's J finds the single
-cutpoint maximizing sensitivity+specificity *on top of* a model that's otherwise
-fit as one smooth curve — it answers "where's the best decision boundary," not
-"does the underlying relationship itself change shape here." This project's
-two-regime fit lets the fire-probability response have a genuinely different slope
-above vs. below `θ` (e.g. flat-then-rising, or rising-then-plateauing) — a real
-structural claim about the data, not just a decision rule imposed on a
-single-regime model. **Why not a single decision-tree split** (CART-style, optimize
-information gain on one split): equivalent in spirit but doesn't produce a smooth
-probability curve on either side — useful for classification but not for
-characterizing *how* fire probability responds to NDVI away from the threshold
-itself, which the logistic slopes `b₁,b₂` capture. **[ADAPTED]** — piecewise/
-segmented regression is standard (general reference: Muggeo (2003), *Statistics in
-Medicine*, 22(19):3055–3071 [cite-verify]); applying it as a two-regime logistic
-against real satellite-derived fire labels, per biogeographic zone, is this
-project's construction.
-
-**Robustness fix (2026-08-10)**: Himalayan zone's θ\* was −0.613 (invalid). Root
-cause: **MLE non-identifiability**, not sample size or weak signal (both
-investigated and ruled out) — the unbounded optimizer let θ drift onto a flat,
-non-identifiable NLL plateau once the winning solution emptied one regime entirely
-(`n_below=0`). Fixed by bounding θ to the valid NDVI range and rejecting
-degenerate (regime-collapse) solutions. Corrected: θ\*=−0.001, a genuine interior
-optimum.
+### 3.8 National susceptibility map
+RF v2 (55 features) score at 1/120°, tagged **"relative score, not a calibrated probability"** (mean 0.135 vs prevalence 0.065). Five classes by forest-pixel quantile breaks **0.043 / 0.210 / 0.582 / 0.893**. High classes: northeast, central Indian highlands, Eastern Ghats, Himalayan foothills. Files: `results/final/maps/Susceptibility_RF_v2_score.tif` and `…_5class_quantile.tif`. Fire points lie on steeper terrain than the national mean (12.35° vs 5.72°) and are 38.9 % closer to roads and 64.4 % closer to waterways.
 
 ---
 
-## Step 3 — LST Features (5 features)
+## PART 4 — Why the equation did not help (the manuscript's explanation)
 
-**Product**: MOD11A2.061, 8-day composite, 1km. Climatology/anomaly/Mann-Kendall
-use **identical formulas and definitions to Step 2** — not re-derived here.
+1. **Static target vs dynamic equation.** Susceptibility is a long-run property of a place; the data loss rewards a stable ranking, so the simplest optimum is a near-static field, for which the PDE's right-hand side would have to vanish — nothing in the data enforces that.
+2. **Wrong process scale.** The terms describe spread; monthly detections at 12 km record where fires occur, not how they move (diffusion's share is ≤ 0.3 %).
+3. **Advection = elevation channel.** It carries 83–98 % of the right-hand side, yet terrain adds nothing once the full predictor set is available.
+4. **Spatial transfer is an operator weakness.** With identical inputs even a linear model transfers far better; a global Fourier representation on a single domain can tie distant regions together. The no-physics network shares this weakness, so physics neither causes nor cures it.
 
-```
-DTR(t,i,j) = LST_Day(t,i,j) − LST_Night(t,i,j)
-```
-**Definitions**: `LST_Day`/`LST_Night` = the 8-day-composite land surface
-temperature during satellite day-pass/night-pass respectively (Kelvin); `DTR` =
-diurnal temperature range, with its own independently-computed anomaly and
-Mann-Kendall trend (not derived by differencing the Day/Night τ values).
-
-**Why engineer DTR as its own feature vs. leaving Day and Night LST as two separate
-inputs**: a model *could* in principle learn the Day-minus-Night relationship on
-its own from the two raw features — but Random Forest and similar tree-based
-models split on **one feature at a time**, so an interaction/difference like DTR is
-not automatically discoverable the way it would be for a model that considers
-feature products/differences directly; explicitly engineering DTR hands the model
-a physically-meaningful signal (atmospheric dryness/evaporative demand — large DTR
-means dry air, hot days and cold nights) that would otherwise require the tree
-ensemble to approximate via multiple splits on both raw features. **[ADAPTED]** —
-LST anomaly/trend methodology is standard remote-sensing practice; using DTR
-specifically as a fire-risk feature (rather than just Day/Night means) is this
-project's choice, motivated generally by fire-weather literature linking DTR to
-fuel-moisture deficit. **[not cited in-notebook]** MOD11 algorithm: Wan (2014),
-*Remote Sensing of Environment*, 140:36–45, DOI:10.1016/j.rse.2013.08.027
-[cite-confirmed].
-
-**Results**: Day τ=−0.041, Night τ=+0.043, DTR τ=−0.104 (strongest of the three —
-consistent with day-cooling and night-warming compounding in the same direction for
-DTR specifically). Significance (p<0.05): Day 1,063,120 px, Night 234,318 px, DTR
-2,545,287 px.
+**Minimum reporting standard proposed:** (i) same network without the equation, (ii) classical models on identical cells/covariates, (iii) covariate-free persistence baselines for any temporal claim, (iv) a consistency check of the trained field against its equation.
 
 ---
 
-## Step 4 — FLDAS Climatic Variables + Land Cover (12 + 22 features)
+## PART 5 — Limitations (state them honestly)
 
-> **Renumbered 2026-08-17**: was "Step 6" before — moved to Step 4 since it's an
-> independent preprocessing step that always ran before assembly/training
-> regardless of its old number. No content changed, only the label.
-
-**Product**: FLDAS_NOAH01_C_GL_M.001, 0.1°/~11km, monthly. McNally et al. (2017),
-*Scientific Data*, 4:170012, DOI:10.1038/sdata.2017.12 [cite-confirmed]. 6 variables
-(air temp, wind, precip, RH, soil moisture, net LW radiation), each with
-climatology/anomaly/Mann-Kendall τ+p identical in method to Steps 2/3.
-
-**Why these six variables vs. the full FLDAS variable list** (FLDAS/Noah LSM
-outputs dozens of fields): these six were chosen because together they approximate
-the core inputs of established fire-weather indices — temperature, wind, humidity,
-and precipitation all appear in both the Canadian Fire Weather Index (FWI) System
-and the McArthur Forest Fire Danger Index — giving this project's climatic coverage
-a defensible link to literature fire-danger formulations without directly
-reimplementing either index's specific combination formula.
-
-**Relative humidity** (derived, not native to FLDAS):
-```
-e_s(hPa) = 6.112 · exp[17.67·T_c / (T_c + 243.5)]
-e(hPa)   = q·p / (0.622 + 0.378·q)
-RH(%)    = 100 · e / e_s,   clipped to [0,100]
-```
-**Definitions**: `T_c` = air temperature in Celsius; `e_s` = saturation vapor
-pressure at that temperature; `q` = specific humidity (kg water vapor / kg moist
-air, from `Qair_f_tavg`); `p` = surface pressure in hPa (from `Psurf_f_tavg`); `e`
-= actual vapor pressure.
-
-**Why the Magnus/Tetens formula vs. more exact alternatives** (e.g. the Buck 1981
-equation, or full numerical integration of the Clausius-Clapeyron relation):
-Magnus/Tetens is a well-validated closed-form approximation, accurate to roughly
-0.1–0.3% over typical terrestrial temperature ranges — Buck's equation is
-marginally more accurate at temperature extremes (very cold/hot conditions) at the
-cost of more terms; since this project uses RH primarily through its *anomaly* and
-*trend* (relative changes, not absolute meteorological precision), the small
-extra accuracy Buck's formula would offer over Magnus/Tetens is not decision-relevant
-here. **[STANDARD]** formula, **[ADAPTED]** application (deriving RH specifically
-to fill a fire-weather-relevant variable FLDAS doesn't output directly). Tetens
-(1930), *Zeitschrift für Geophysik*, 6:297–309 [cite-verify].
-
-**22-class land cover**:
-```
-base_code(i,j) = ⌊ raw_LCCS_code(i,j) / 10 ⌋ × 10
-```
-**Definitions**: `raw_LCCS_code` = the native ESA-CCI/C3S Level-2 land-cover class
-code (38 possible values, e.g. 61/62 splitting broadleaved-evergreen into
-closed/open canopy); `⌊·⌋` = integer floor division; `base_code` = the Level-1
-parent class (22 possible values: 10, 20, 30, ..., 220). Reprojected 300m→~1km via
-the same area-weighted `Resampling.average` as Step 5's forest fraction (below).
-
-**Why collapse to Level-1 (22 classes) vs. keeping full Level-2 granularity (38
-classes)**: Level-1 is the official ESA CCI legend tier (verified 2026-08-09 against
-ESA CCI's own documentation — not a project guess, as an earlier in-notebook
-comment had flagged it), and using 22 rather than 38 feature columns keeps the
-final feature table's land-cover block at a size comparable to the other feature
-groups (12 climatic, 9 NDVI, 5 LST) rather than letting land-cover sub-variants
-dominate the column count, while the area-weighted fractional-cover approach still
-preserves the sub-variant information *within* each parent class's fraction value
-(a cell that's entirely closed-canopy vs. entirely open-canopy broadleaved-evergreen
-still both register as 100% of class "50," but the fractional-cover values of
-neighboring/mixed cells still carry real information at the 1km output resolution).
-**[STANDARD]**.
-
-**Results**: RH shows the most extensive significant trend (46.6% of valid pixels,
-overwhelmingly increasing), soil moisture next (40.4%). **Corrected 2026-08-18**:
-Biswas et al.'s actual predictor set (their Table 3) is **15 variables**, not 11 —
-verified by direct extraction from the user's own copy of the paper. Burned area isn't
-one of the 15 (it's a Table 2 dataset, not a Table 3 predictor), so it was never
-actually the sole gap. The real gaps against their 15 are **distance to
-roads/railways/waterways** (OSM 2022, 10.8% combined contribution in their model) and
-**slope/aspect/elevation** (DEM-derived, 9.7% combined contribution) — six variables
-this pipeline has not computed, not one. See `METHODOLOGY.md`'s Step 4 section for the
-full corrected variable table.
-
-**Closed 2026-08-18, numbered and split into two repos 2026-08-19**: all six built as
-Step 5a (`Terrain_Elevation_Slope_Aspect_Analysis/`) and Step 5b
-(`Distance_Roads_Railways_Waterways_Analysis/`), run alongside Step 4 and feeding
-Step 6 (Integration, bumped from Step 5 to make room) — see each repo's own README for
-full results and methodology. This pipeline now covers all 15 of Biswas et al.'s real
-predictor variables. **Wired into Step 6's pixel table 2026-08-20** (60-band stack /
-62-column parquet, up from 54/56 — see the Integration section below); **Step 7's model
-was retrained on the expanded table the same day** (2026-08-20) — see the Step 6
-(Susceptibility Model) section below for results.
+- Only one operator family (FNO) and one equation were tested; local operators or equations fitted to spread data are not excluded.
+- Loss weights, modes and window length were not tuned beyond weight decay and early stopping (a larger search could narrow, but is unlikely to reverse, a 0.26–0.39 spatial gap).
+- The FNO sees test cells' *covariates* (never labels) and dryness is z-scored over all months — both would favour the operator.
+- Operator runs at 12 km, classical at 1 km → every operator comparison is on the operator's own cells.
+- Label = detected fire, not burned area/severity (forest-masked burned area vs counts r ≈ 0.93).
+- RF map is a relative score with no calibrated uncertainty.
+- SHAP not computed (`shap` fails to import with the NumPy version installed); permutation importance and partial dependence used instead.
+- Three items in the audit were not fully re-derived from raw data: MCD64A1 burned area, the historical Jackknife (not re-run), fire-coincidence anomaly statistics.
+- The manuscript's title-page author fields are still placeholders.
 
 ---
 
-## Step 5 — Integrated Alignment (59 bands / 57 trainable features, current)
+## PART 6 — Where every number lives (for checking)
 
-> **Renumbered 2026-08-17**: was "Step 4" before — moved to Step 5, after FLDAS
-> (now Step 4), since it depends on FLDAS's output and always ran after it. (This
-> section's own heading is stale by one further renumbering pass — see the
-> Integration notebook's actual current numbering, Step 6 as of 2026-08-19 — but is
-> left as-is here since fixing the full renumbering trail is out of this task's scope;
-> only the feature/column counts below have been corrected.)
->
-> **Updated 2026-08-20**: Step 5a (Terrain) + Step 5b (Accessibility)'s 6 bands
-> (elevation, slope, aspect, distance to roads/railways/waterways) are now wired in —
-> 54 → 60 feature layers, 56 → 62 columns in the flattened pixel table. This closes
-> the pipeline's last gap against Biswas et al.'s real 15-variable predictor set.
->
-> **Superseded 2026-08-21/22 (heading count corrected here)**: the 2026-08-21
-> data-leakage fix dropped `forest_frac_recent`/`forest_frac_current`/
-> `forest_loss_baseline_to_recent` (60→57 bands, 58→55 trainable features), and the
-> 2026-08-22 specific-humidity completeness fix added `fldas_qair_anomaly`/
-> `fldas_qair_mk_tau_monthly` (57→59 bands, 55→57 trainable features). **59 bands /
-> 57 trainable features is the current, correct count** (see the "Result
-> (current...)" callout below for the full arithmetic) — the "60 feature layers" in
-> the 2026-08-20 update note directly above is historical, not current.
+| Need | File |
+|---|---|
+| Paper numbers (only source to cite) | `results/FINAL_MANUSCRIPT_NUMBERS.md` |
+| Full audit narrative (32 steps) | `results/FULL_METHODOLOGY_AUDIT.md` |
+| Biswas comparison and Table X | `results/BISWAS_VS_CURRENT_COMPARISON.md` |
+| Claim-by-claim number audit | `results/audit/MANUSCRIPT_NUMBER_AUDIT.csv`, `BISWAS_CLAIM_AUDIT.csv` |
+| Equation vs code audit (25 checks) | `results/audit/EQUATION_CODE_AUDIT.csv` |
+| All metrics, seeds, ablation, decomposition | `results/final/*.csv` |
+| Model hyperparameters | `results/final/FINAL_MODEL_CONFIGURATION.json` |
+| v2 feature table / feature dictionary | `results/recalculated/FEATURE_TABLE_v2.parquet`, `results/final/FINAL_FEATURE_DICTIONARY.csv` |
+| Reproduction run order | `results/REPRODUCIBILITY_REPORT.md` |
+| Current manuscript | `Manuscript_TGRS/main.tex` (PDF: `main.pdf`) |
 
-```
-forest_frac(i,j) = (1/N_sub) Σ_{sub-pixel ∈ cell(i,j)} 1[LULC_sub ∈ ForestCodes]
-```
-**Definitions**: `N_sub` = the number of native 300m LULC sub-pixels falling inside
-1km destination cell `(i,j)`; `1[·]` = the indicator function (1 if the sub-pixel's
-land-cover code is in the 13-code forest set, 0 otherwise); computed via
-`rasterio.warp.reproject(..., resampling=Resampling.average)`, which is exactly the
-area-weighted mean of this binary mask. Three snapshots (baseline=2001, recent=2020,
-current=2022); `forest_loss = forest_frac_baseline − forest_frac_recent`.
-
-**Why area-weighted averaging vs. majority-class ("mode") resampling** (the more
-common default when downsampling a categorical raster): mode resampling would
-collapse a 1km cell that's 60% forest / 40% cropland to a single hard label
-("forest"), discarding exactly the continuous fragmentation information that
-Step 2's F8 (LISA) already establishes is meaningful for fire-edge risk —
-area-weighted averaging of the *binary forest mask specifically* preserves this as
-a continuous `[0,1]` fraction instead. **[ADAPTED]** — area-weighted resampling is
-a standard GIS operation; applying it to preserve fractional forest cover (rather
-than snapping to a majority class) is a deliberate choice here.
-
-**Forest-class reconciliation (2026-08-10)**: now uses the same 13-code set as
-Step 1 (previously 11 codes — an undocumented divergence, omitted mosaic-tree/shrub
-and mosaic-herbaceous). National mean forest fraction rose ~7.8–8.0% → **10.2–10.7%**;
-these three features (baseline/recent/current) became the **top 3** Step 6
-predictors by Gini importance after the fix. **Superseded 2026-08-21**: `recent`
-(2020) and `current` (2022) were subsequently dropped for data leakage (both years
-overlap the pooled fire label's own time window — see the leakage-fix note below);
-only `forest_frac_baseline` (2001) survives as an exported feature, and it alone now
-carries the combined importance the three used to share (see Step 6/7's own
-`README.md` for the current top-5 ranking).
-
-**Result (current, as of the 2026-08-22 specific-humidity addition)**:
-`Integrated_FireRisk_Pixels.parquet`, **4,161,009 pixels × 61 columns** (57
-trainable features + lon + lat, plus `fire_count`/`fire_ever` as the label columns
-— 59 GeoTIFF bands total). This reflects two changes after the figure immediately
-above was first written (58 trainable features / 60 bands / 62 columns, 2026-08-20,
-Step 5a/5b terrain/accessibility wiring): the **2026-08-21 data-leakage fix**
-(`forest_frac_recent`/`forest_frac_current`/`forest_loss_baseline_to_recent`
-dropped, only `forest_frac_baseline` kept — 58→55 trainable features, 60→57 bands)
-followed by the **2026-08-22 specific-humidity completeness fix**
-(`fldas_qair_anomaly`/`fldas_qair_mk_tau_monthly` added — 55→57 trainable features,
-57→59 bands). See `Integrated_Analysis/README.md`'s banner notes for the full,
-dated trail of both fixes.
-
----
-
-## Step 6 — Susceptibility Model (Random Forest + MaxEnt)
-
-> **Renumbered 2026-08-17**: was "Step 5" before — moved to Step 6, now the
-> genuinely last step in the actual execution order.
-
-```
-Gini(node) = 1 − Σ_c p_c²
-ROC-AUC = P(score(positive) > score(negative))
-AP = Σ_n (R_n − R_{n−1}) · P_n
-```
-**Definitions**: `p_c` = the fraction of samples at a tree node belonging to class
-`c` (fire / no-fire); a split is chosen to minimize the weighted Gini impurity of
-the resulting child nodes; feature importance = total Gini decrease attributable to
-a feature, summed across all splits/trees, normalized; `score(·)` = the model's
-predicted fire probability for a sample; `R_n, P_n` = recall and precision at the
-`n`-th threshold along the precision-recall curve (AP = the area under that curve,
-via a step-weighted sum).
-
-**Why Random Forest as the primary baseline vs. Gradient Boosting** (e.g. XGBoost,
-also included in this project's separate Step 7 comparison ladder): RF trains
-trees independently on bootstrap samples (bagging) — embarrassingly parallel,
-lower variance from averaging, less sensitive to hyperparameter choices, and its
-bit-exact reproducibility is straightforward to verify (this project explicitly
-does, max diff 7.77e-16 across reruns). Gradient boosting trains trees sequentially
-to correct prior residual errors — often higher raw accuracy (confirmed here:
-Step 7's XGBoost slightly edges out RF, 0.9678 vs 0.9676 on a comparable split) but
-more hyperparameter-sensitive and slower to verify exact reproducibility. RF is
-used as the primary, most-scrutinized baseline for exactly the properties that make
-it easiest to defend rigorously; XGBoost's comparison lives in the separate model
-ladder (Step 7) rather than replacing RF here. **Why RF vs. MaxEnt** (Biswas et
-al.'s own method, now also trained here as a direct comparison): MaxEnt is a
-presence-background method — it was originally designed for species distribution
-modeling where only presence records (and no confirmed absences) are typically
-available, and it models presence probability relative to a background sample.
-This project has confirmed non-fire pixels (true negatives, not just unlabeled
-background), which a fully discriminative method like RF can use directly and
-MaxEnt's classical formulation does not exploit the same way — RF is the more
-natural fit for this project's actual label structure, while MaxEnt is included
-specifically *because* it's the established comparison point in the literature this
-project extends. **[STANDARD]**: Breiman (2001), *Machine Learning*, 45(1):5–32;
-Davis & Goadrich (2006), *ICML '06*, 233–240 [both cite-confirmed].
-
-**Current result (final, validation-tuned, as of 2026-08-23 — supersedes the
-2026-08-20 untuned 58-feature numbers below)**: on the current 57-trainable-feature
-table (leakage fix + specific-humidity addition both applied), with hyperparameters
-selected by a genuine validation-set search rather than literature defaults
-(`hp_search_rf.py`/`hp_search_maxent.py`, 65/15/20 split): **Random Forest
-ROC-AUC 0.9704, AP 0.7011** (`max_depth=25, min_samples_leaf=3`; 5-fold CV
-0.9698±0.0002; spatial-block CV 0.9498±0.0035) and **MaxEnt (`elapid`) ROC-AUC
-0.9598, AP 0.6275** (`beta_multiplier=4.0`; spatial-block CV 0.9465±0.0054), trained
-on a 150,000-row stratified subsample of the training portion (recalibrated down
-from an original 450k-row target after a direct timing probe showed super-linear
-fit-time scaling on this data/library combination) and evaluated on the full
-832,202-row test set. Random Forest outperforms MaxEnt by 0.0106 ROC-AUC / 0.0736 AP
-on the random split and 0.0033 AUC on the spatial-block split. Top feature by Gini
-importance is `forest_frac_baseline` alone (≈0.21 importance, now carrying
-essentially the combined importance the pre-leakage-fix
-baseline/recent/current trio used to share); of the 6 terrain/accessibility
-features, `terrain_slope` remains the strongest, a real, testable signal directly
-consistent with Step 5a's fire-coincidence finding (fires sit at +115% mean slope
-vs. the national average). See `Integrated_Analysis/README.md`'s "Current Headline
-Results" section for the full results table, per-fold AUCs, complete
-feature-importance ranking, and the full "Comparison against Biswas et al. (2025)"
-discussion (0.25° single-random-split MaxEnt vs. this project's ~1km RF+MaxEnt with
-random-split/5-fold/spatial-block validation).
-
-*(Historical, superseded record — kept for the specific pre-tuning/pre-leak-fix
-comparison it documents: retrained 2026-08-20 on the 58-feature table, after
-terrain + accessibility were wired into Step 6, before any tuning or leakage fix:
-Random Forest ROC-AUC 0.9683, AP 0.6796, 5-fold CV 0.9679±0.0002 (up from 0.9674 /
-0.6761 / 0.9670±0.0002 on the prior 52-feature table); untuned MaxEnt ROC-AUC
-0.9595, AP 0.6237 (up from 0.9576 / 0.6111). These are not current-state numbers.)*
-
----
-
-## Cross-cutting: what makes this pipeline defensible
-
-1. **Identical anomaly/trend methodology across Steps 2/3/4** — one implementation
-   to verify, not six.
-2. **Every "why this method" comparison above names a specific, real alternative**
-   (STL, SPI/SPEI, Getis-Ord Gi\*, Youden's J, gradient boosting, Buck's equation,
-   Level-2 granularity) rather than asserting the chosen method without contrast.
-3. **Novel contributions are isolated**: CVSI (F7) is the one feature with zero
-   literature precedent; everything else is standard or a disclosed, motivated
-   adaptation.
-4. **Every fitted (not assumed) parameter is fit against this project's own
-   541,545 real fire labels** — CVSI's lag, F9's breakpoint — not borrowed from a
-   different geography's literature values.
-5. **Known limitations are stated, not hidden**: burned-area coverage gap, two
-   forest-class definitions reconciled, an MLE non-identifiability bug found and
-   fixed with root-cause evidence, a lag-sweep boundary resolved by extending the
-   sweep rather than asserted.
+**Compute to refit from scratch:** ≈ 16 CPU-hours (Step 7) and ≈ 4.5 GPU-hours (Step 8); by default notebooks load the audit's verified result files instead.
