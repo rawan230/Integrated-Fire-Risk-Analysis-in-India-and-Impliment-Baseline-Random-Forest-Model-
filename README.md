@@ -139,8 +139,7 @@ Integrated_Outputs/
 Model_Outputs/
 ├── FINAL_METRICS.csv, CLASSICAL_METRICS.csv, B1_B2_SUMMARY.csv, PAIRED_*.csv, BISWAS_STYLE_BASELINE.json
 ├── importance__trackA__*.json, rf/maxent_hp_search_result.json
-├── figures/ (ROC/PR, reliability, permutation importance, PDPs, MaxEnt sample size, final map)
-└── Computational_Cost_*.{png,json}
+└── figures/ (ROC/PR, reliability, permutation importance, PDPs, MaxEnt sample size, final map)
 ```
 
 ## Citation

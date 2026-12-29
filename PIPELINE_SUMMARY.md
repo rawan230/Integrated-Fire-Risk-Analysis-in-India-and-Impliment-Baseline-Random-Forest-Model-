@@ -1,9 +1,9 @@
 # Spatial Mapping of Forest Fire in India (2000–2022): Current, Corrected Study — Step-by-Step Documentation
 
-**Written:** 2026-09-30, v2 only. **Status:** reflects the full audit of 2026-09-24/25 and the current manuscript (`Manuscript_TGRS/main.tex`).
+**Written:** 2026-09-30, v2 only. **Status:** reflects the full audit of 2026-09-24/25 and the manuscript of that date.
 **Sources used (every number below comes from these, nothing is estimated):**
 `results/FULL_METHODOLOGY_AUDIT.md`, `results/FINAL_MANUSCRIPT_NUMBERS.md`, `results/METHODOLOGY_CHANGELOG.md`,
-`results/BISWAS_VS_CURRENT_COMPARISON.md`, `results/final/FINAL_MODEL_CONFIGURATION.json`, `Manuscript_TGRS/main.tex`.
+`results/BISWAS_VS_CURRENT_COMPARISON.md`, `results/final/FINAL_MODEL_CONFIGURATION.json`, and the manuscript of 2026-09-27.
 
 > **If you read only one thing:** the study asks *"Does a governing equation help? A controlled evaluation."* The honest answer, under controlled conditions, is **no**. The best model is a **Random Forest on 55 corrected predictors**.
 
@@ -308,6 +308,6 @@ RF v2 (55 features) score at 1/120°, tagged **"relative score, not a calibrated
 | Model hyperparameters | `results/final/FINAL_MODEL_CONFIGURATION.json` |
 | v2 feature table / feature dictionary | `results/recalculated/FEATURE_TABLE_v2.parquet`, `results/final/FINAL_FEATURE_DICTIONARY.csv` |
 | Reproduction run order | `results/REPRODUCIBILITY_REPORT.md` |
-| Current manuscript | `Manuscript_TGRS/main.tex` (PDF: `main.pdf`) |
+| Current manuscript | `paper_final/Spatial_Mapping_CDR_PINO_1st/` (local only) |
 
 **Compute to refit from scratch:** ≈ 16 CPU-hours (Step 7) and ≈ 4.5 GPU-hours (Step 8); by default notebooks load the audit's verified result files instead.

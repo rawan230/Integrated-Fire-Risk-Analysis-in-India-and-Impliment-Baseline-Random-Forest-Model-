@@ -58,7 +58,7 @@ DEFAULTS = dict(
     parquet=pp.PARQUET_PATH,
     out=os.path.join(HERE, "Model_Outputs"),
     partitions=os.path.join(ROOT, "Physics_Informed_FireRisk_Model", "CDR_PINN_Data", "unified", "partitions.npz"),
-    cdr_stacks=os.path.join(ROOT, "Physics_Informed_FireRisk_Model", "CDR_PINN_Data", "cdr_pinn_monthly_stacks.npz"),
+    cdr_stacks=os.path.join(ROOT, "Physics_Informed_FireRisk_Model", "CDR_PINN_Data", "cdr_pino_15var_stack.npz"),
     fire_points=os.path.join(ROOT, "Forest fire Extraction in INDIA(2000-2022)", "Forest_Fire_Outputs", "all_forest_fires_2000_2022.csv"),
     ndvi_raw=os.path.join(ROOT, "NDVI_DATA_INDIA_", "NDVI TIF File_INDIA"),
     stack_tif=os.path.join(HERE, "Integrated_Outputs", "Integrated_FireRisk_Stack.tif"),
@@ -77,8 +77,8 @@ BISWAS15 = {"NDVI": "ndvi_mean", "Air temperature": "tair_level", "Specific humi
             "Slope": "slope", "Distance to railways": "dist_railways", "Soil moisture": "soilm_level",
             "Precipitation": "precip_level", "Near-surface wind speed": "wind_level", "Elevation": "elevation",
             "Net longwave radiation flux": "lwnet_level", "Aspect": "aspect_deg", "Distance to waterways": "dist_waterways"}
-# CDR-PINO's 5 static covariates at 1 km (tag kept as "RF_cdr7static" for 1:1 comparison with the audit tables)
-CDR_STATIC = ["ndvi_mean", "forest_frac_baseline", "slope", "dist_roads", "elevation"]
+# a minimal 5-predictor set at 1 km (mean NDVI, forest fraction, slope, distance to roads, elevation)
+MINIMAL5 = ["ndvi_mean", "forest_frac_baseline", "slope", "dist_roads", "elevation"]
 CLIM = ("tair", "qair", "rh", "wind", "precip", "lwnet", "soilm")
 TERRAIN = ["elevation", "slope", "aspect_sin", "aspect_cos"]
 
@@ -86,7 +86,7 @@ MODELS = {
     # tag: (model kind, feature-set key)       -- label is always fire_ever (corrected label)
     "RF_v2": ("RF", "v2"),
     "RF_biswas15": ("RF", "biswas15"),
-    "RF_cdr7static": ("RF", "cdr7static"),
+    "RF_minimal5": ("RF", "minimal5"),
     "RF_v2_minus_landcover": ("RF", "v2_minus_landcover"),
     "RF_v2_minus_trends": ("RF", "v2_minus_trends"),
     "RF_v2_minus_terrain": ("RF", "v2_minus_terrain"),
@@ -95,20 +95,20 @@ MODELS = {
 }
 TRACKA_MODELS = list(MODELS)
 IMPORTANCE_MODELS = ("RF_v2", "MaxEnt_v2", "RF_biswas15", "MaxEnt_biswas15_LQHP")
-B1_MODELS = ("RF_v2", "RF_biswas15", "RF_cdr7static", "MaxEnt_v2", "MaxEnt_biswas15_LQHP")
-B2_MODELS = ("RF_v2", "RF_biswas15", "RF_cdr7static", "MaxEnt_v2", "MaxEnt_biswas15_LQHP")
+B1_MODELS = ("RF_v2", "RF_biswas15", "RF_minimal5", "MaxEnt_v2", "MaxEnt_biswas15_LQHP")
+B2_MODELS = ("RF_v2", "RF_biswas15", "RF_minimal5", "MaxEnt_v2", "MaxEnt_biswas15_LQHP")
 B3_MODELS = ("RF_v2", "RF_biswas15", "MaxEnt_v2")
 
 PAIRS_A = [("RF_v2", "RF_biswas15", "added predictors / feature engineering"),
            ("RF_v2", "RF_v2_minus_landcover", "land-cover group"),
            ("RF_v2", "RF_v2_minus_trends", "trend features (Seasonal Kendall / Sen)"),
            ("RF_v2", "RF_v2_minus_terrain", "terrain group"),
-           ("RF_v2", "RF_cdr7static", "CDR-PINO's 5 static covariates vs v2"),
-           ("RF_biswas15", "RF_cdr7static", "Biswas-15 vs CDR-PINO's 5 static covariates"),
+           ("RF_v2", "RF_minimal5", "a minimal 5-predictor set vs v2"),
+           ("RF_biswas15", "RF_minimal5", "Biswas-15 vs a minimal 5-predictor set"),
            ("RF_v2", "MaxEnt_v2", "model family RF vs MaxEnt (v2)"),
            ("RF_biswas15", "MaxEnt_biswas15_LQHP", "model family RF vs MaxEnt (Biswas-15)"),
            ("MaxEnt_v2", "MaxEnt_biswas15_LQHP", "added predictors under MaxEnt")]
-PAIRS_B = [("RF_v2", "RF_biswas15"), ("RF_v2", "MaxEnt_v2"), ("RF_v2", "RF_cdr7static"), ("RF_biswas15", "MaxEnt_biswas15_LQHP")]
+PAIRS_B = [("RF_v2", "RF_biswas15"), ("RF_v2", "MaxEnt_v2"), ("RF_v2", "RF_minimal5"), ("RF_biswas15", "MaxEnt_biswas15_LQHP")]
 
 
 class Cfg:
@@ -195,7 +195,7 @@ class Data:
     def __init__(self, path):
         t0 = time.time()
         T = pd.read_parquet(path)
-        missing = [c for c in pp.DROP_COLS + [pp.FOREST_COL, "aspect_sin", "aspect_cos"] + CDR_STATIC if c not in T.columns]
+        missing = [c for c in pp.DROP_COLS + [pp.FOREST_COL, "aspect_sin", "aspect_cos"] + MINIMAL5 if c not in T.columns]
         if missing:
             raise SystemExit(f"{path} is not the v2 table (missing {missing}). Regenerate Step 6 first.")
         gi = T["grid_index"].to_numpy()
@@ -239,7 +239,7 @@ def feature_sets(feats):
     sets = {
         "v2": list(feats),
         "biswas15": list(BISWAS15.values()),
-        "cdr7static": list(CDR_STATIC),
+        "minimal5": list(MINIMAL5),
         "v2_minus_landcover": [c for c in feats if c not in groups["landcover"]],
         "v2_minus_trends": [c for c in feats if not c.endswith("_sk_tau") and c != "ndvi_sen_slope"],
         "v2_minus_terrain": [c for c in feats if c not in TERRAIN],
@@ -306,7 +306,7 @@ def load_partitions():
         print(f"[partitions] {C.partitions} not found -> rebuilding from {C.cdr_stacks}", flush=True)
         P = rebuild_partitions(C.cdr_stacks)
         np.savez_compressed(os.path.join(C.metrics, "partitions_rebuilt.npz"), **P)
-        P["_source"] = "rebuilt from cdr_pinn_monthly_stacks.npz (Model_Outputs/metrics/partitions_rebuilt.npz)"
+        P["_source"] = "rebuilt from cdr_pino_15var_stack.npz (Model_Outputs/metrics/partitions_rebuilt.npz)"
     return P
 
 
@@ -588,13 +588,15 @@ def exp_maxent_n(D):
 
 # --------------------------------------------------------------------------- bridge (12 km)
 def exp_bridge(D):
-    """Classical models on CDR-PINO's OWN population (256x256 grid, valid cells), with its
-    covariates and the IDENTICAL partitions (Track-A cell split, B1 folds, B2 regions, B3 years),
-    separating model/physics effects from predictor-set and population effects (port of
-    results/code/bridge_12km.py).
-      cdr7  : 5 static CDR covariates + mean/std over months of ndvi_anomaly and dryness
-      v2agg : the 55 v2 features averaged from 1 km into each 12 km cell
-    Label fire_ever_frac > 0. B3: monthly indicator at t+1 with climatological/seasonal nulls."""
+    """Classical models on the CDR-PINO population (256x256 grid, valid cells) with the IDENTICAL
+    partitions (Track-A cell split, B1 folds, B2 regions, B3 years), so that model-family effects
+    are separated from predictor-set and population effects.
+      pino15 : the 15 reference-study variables -- mean and SD over months of the 9 monthly
+               variables + the 7 static channels (aspect as sin/cos): exactly the information
+               the CDR-PINO operator receives, summarised per cell
+      agg55  : the 55 predictors averaged from 1 km into each 12 km cell
+    Label fire_ever_frac > 0. B3: cell-month rows (the 9 monthly variables at month t + static
+    channels + month sin/cos) predict fire at t+1, with climatological / seasonal nulls."""
     from rasterio.transform import from_bounds
     from sklearn.linear_model import LogisticRegression
     from sklearn.pipeline import make_pipeline
@@ -608,13 +610,15 @@ def exp_bridge(D):
     years = np.array([int(str(m)[:4]) for m in d["months"]])
     months_ = np.array([int(str(m)[5:7]) for m in d["months"]])
     y_ever = (np.nan_to_num(d["fire_ever_frac"]) > 0).astype(int)
-    na = np.nan_to_num(d["ndvi_anomaly"])
-    dr = np.nan_to_num(d["dryness_proxy"])
-    static = {"ndvi_f1": d["ndvi_f1"], "forest_frac": d["forest_frac"], "slope": d["slope"], "dist_roads": d["dist_roads"],
-              "elevation": d["elevation"], "ndvi_anom_mean": na.mean(0), "ndvi_anom_std": na.std(0),
-              "dryness_mean": dr.mean(0), "dryness_std": dr.std(0)}
-    F_cdr7 = np.stack(list(static.values()), -1)
-    # v2 features aggregated to 12 km
+    MONTHLY = ["ndvi_stack", "lst_day", "lst_night", "fldas_tair_k", "fldas_qair", "fldas_soilm_surf",
+               "fldas_precip_mm", "fldas_wind", "fldas_lwnet"]
+    STATIC = ["elevation", "slope", "aspect_sin", "aspect_cos", "dist_roads", "dist_railways", "dist_waterways"]
+    mon = {k: d[k].astype(np.float32) for k in MONTHLY}                       # (T,H,W)
+    cols = [d[k] for k in STATIC]
+    for k in MONTHLY:
+        cols += [np.nanmean(mon[k], axis=0), np.nanstd(mon[k], axis=0)]
+    F_pino15 = np.stack(cols, -1)                                             # (H,W,25)
+    # 55 predictors aggregated to 12 km
     feats = D.sets["v2"]
     tr12 = from_bounds(LON_MIN, LAT_MIN, LON_MAX, LAT_MAX, W, H)
     r12 = np.floor((D.T.lat.to_numpy() - tr12.f) / tr12.e).astype(int)
@@ -622,9 +626,9 @@ def exp_bridge(D):
     ok = (r12 >= 0) & (r12 < H) & (c12 >= 0) & (c12 < W)
     cell = r12[ok] * W + c12[ok]
     agg = pd.DataFrame(D.T.loc[ok, feats].to_numpy(), columns=feats).groupby(cell).mean()
-    F_v2 = np.full((H * W, len(feats)), np.nan, np.float32)
-    F_v2[agg.index.to_numpy()] = agg.to_numpy()
-    F_v2 = F_v2.reshape(H, W, -1)
+    F_agg55 = np.full((H * W, len(feats)), np.nan, np.float32)
+    F_agg55[agg.index.to_numpy()] = agg.to_numpy()
+    F_agg55 = F_agg55.reshape(H, W, -1)
     forest = np.nan_to_num(d["forest_frac"]) > 0
     block = P["block_id"]
     fold_of = {int(b): int(k) for b, k in P["b1_fold_of_block"]}
@@ -650,7 +654,7 @@ def exp_bridge(D):
         return out
 
     def run_spatial(track, tr, va, te, tag_extra):
-        for fname, F in (("cdr7", F_cdr7), ("v2agg", F_v2)):
+        for fname, F in (("pino15", F_pino15), ("agg55", F_agg55)):
             X = F.reshape(H * W, -1).astype(np.float32)
             trm, vam, tem = tr.ravel(), va.ravel(), te.ravel()
             (Xtr, Xva, Xte), _ = pp.impute(X[trm], X[vam], X[tem])
@@ -659,7 +663,7 @@ def exp_bridge(D):
                 evaluate(f"{mn}_{fname}{tag_extra}", f"bridge12_{track}", y_ever.ravel()[tem], predict(m, Xte),
                          y_ever.ravel()[vam], predict(m, Xva),
                          {"all": np.ones(int(tem.sum()), bool), "forest": forest.ravel()[tem]},
-                         dict(model=mn, features=fname, population="CDR-PINO 256x256 valid cells", label="fire_ever_frac>0",
+                         dict(model=mn, features=fname, population="12 km valid cells", label="fire_ever_frac>0",
                               partitions=P["_source"], val_pops={"all": np.ones(int(vam.sum()), bool), "forest": forest.ravel()[vam]}),
                          save_blocks=block.ravel()[tem], pred_dir=C.bridge_pred)
 
@@ -673,7 +677,7 @@ def exp_bridge(D):
         tr, va = carve(valid & ~te)
         run_spatial("B2", tr, va, te, f"_r{r}")
 
-    # B3 monthly (identical held-out years; features at month t predict fire at t+1)
+    # B3 monthly (held-out years; features at month t predict fire at t+1)
     test_years = set(np.asarray(P["b3_test_years"]).tolist())
     val_years = set(np.asarray(P["b3_val_years"]).tolist())
     yrs_pred = years[:-1]
@@ -685,39 +689,117 @@ def exp_bridge(D):
     freq_fit = lab[fit_m].mean(0)
     mon_next = months_[1:]
     seas = np.stack([lab[fit_m & (mon_next == m)].mean(0) if (fit_m & (mon_next == m)).any() else freq_fit for m in range(1, 13)])
+    st_cells = np.stack(cols[:len(STATIC)], -1).reshape(H * W, -1)[V]
+    mon_cells = {k: mon[k][:-1].reshape(NT - 1, -1)[:, V] for k in MONTHLY}
 
-    def rows(mask, with_month):
-        st = F_cdr7.reshape(H * W, -1)[V]
+    def rows(mask):
         ti = np.where(mask)[0]
-        Xs = [np.repeat(st[None], len(ti), 0),
-              na[:-1].reshape(NT - 1, -1)[:, V][ti][..., None], dr[:-1].reshape(NT - 1, -1)[:, V][ti][..., None]]
-        if with_month:
-            mm = months_[:-1][ti]
-            Xs += [np.broadcast_to(np.sin(2 * np.pi * mm / 12)[:, None, None], (len(ti), V.sum(), 1)),
-                   np.broadcast_to(np.cos(2 * np.pi * mm / 12)[:, None, None], (len(ti), V.sum(), 1))]
+        mm = months_[:-1][ti]
+        Xs = [np.repeat(st_cells[None], len(ti), 0)] + [mon_cells[k][ti][..., None] for k in MONTHLY]
+        Xs += [np.broadcast_to(np.sin(2 * np.pi * mm / 12)[:, None, None], (len(ti), V.sum(), 1)),
+               np.broadcast_to(np.cos(2 * np.pi * mm / 12)[:, None, None], (len(ti), V.sum(), 1))]
         X = np.concatenate(Xs, -1).reshape(len(ti) * V.sum(), -1).astype(np.float32)
-        return np.nan_to_num(X), lab[ti].ravel()
+        return X, lab[ti].ravel()
 
     fr = forest.ravel()[V]
     for name, score in (("null_climatological_frequency", np.tile(freq_fit, test_m.sum())),
                         ("null_seasonal_frequency", np.concatenate([seas[mon_next[t] - 1] for t in np.where(test_m)[0]]))):
         yte = lab[test_m].ravel()
         evaluate(name, "bridge12_B3", yte, score, None, None, {"all": np.ones(len(yte), bool), "forest": np.tile(fr, test_m.sum())},
-                 dict(model="null", population="CDR-PINO cells x held-out months", label="monthly fire indicator (t+1)",
+                 dict(model="null", population="12 km cells x held-out months", label="monthly fire indicator (t+1)",
                       note="fit-year statistics only; no covariates"), pred_dir=C.bridge_pred)
-    for wm in (False, True):
-        Xtr, ytr = rows(fit_m, wm)
-        Xva, yva = rows(val_m, wm)
-        Xte, yte = rows(test_m, wm)
+    Xtr, ytr = rows(fit_m)
+    Xva, yva = rows(val_m)
+    Xte, yte = rows(test_m)
+    (Xtr, Xva, Xte), _ = pp.impute(Xtr, Xva, Xte)
+    pops_te = {"all": np.ones(len(yte), bool), "forest": np.tile(fr, test_m.sum())}
+    val_pops = {"all": np.ones(len(yva), bool), "forest": np.tile(fr, val_m.sum())}
+    rf = RandomForestClassifier(n_jobs=N_JOBS, **RF_HP)
+    rf.fit(Xtr, ytr)
+    evaluate("RF_monthly_pino15", "bridge12_B3", yte, rf.predict_proba(Xte)[:, 1], yva, rf.predict_proba(Xva)[:, 1], pops_te,
+             dict(model="RF", features="15 variables at month t (+ month sin/cos)", label="monthly fire indicator (t+1)",
+                  train_rows=len(ytr), val_pops=val_pops), pred_dir=C.bridge_pred)
+    del rf
+    mx, _ = fit_mx(Xtr, ytr, MX_HIST)           # 150k stratified training rows
+    evaluate("MaxEnt_monthly_pino15", "bridge12_B3", yte, predict(mx, Xte), yva, predict(mx, Xva), pops_te,
+             dict(model="MaxEnt", features="15 variables at month t (+ month sin/cos)", label="monthly fire indicator (t+1)",
+                  train_rows=MX_SUBSAMPLE, val_pops=val_pops), pred_dir=C.bridge_pred)
+    print("[bridge] done", round(time.time() - t0), "s", flush=True)
+
+
+
+def exp_bridge_temporal(D):
+    """Corrected temporal baselines on the operator's 12 km cells (review items I07, I08, I19).
+    B3 : held-out YEARS defined by the year of the predicted month (37 test months).
+    B4 : forward chronological split by predicted month, fit <= 2016-12, validation 2017-2018, test 2019-2022.
+    Features at month t (9 monthly variables + 7 static fields + month sin/cos) predict fire at t+1."""
+    t0 = time.time()
+    d = np.load(C.cdr_stacks)
+    P = load_partitions()
+    valid = P["valid"]
+    H, W = valid.shape
+    NT = d["fire_indicator"].shape[0]
+    mon_str = np.array([str(m)[:7] for m in d["months"]])
+    years = np.array([int(m[:4]) for m in mon_str])
+    months_ = np.array([int(m[5:7]) for m in mon_str])
+    MONTHLY = ["ndvi_stack", "lst_day", "lst_night", "fldas_tair_k", "fldas_qair", "fldas_soilm_surf",
+               "fldas_precip_mm", "fldas_wind", "fldas_lwnet"]
+    STATIC = ["elevation", "slope", "aspect_sin", "aspect_cos", "dist_roads", "dist_railways", "dist_waterways"]
+    V = valid.ravel()
+    forest = np.nan_to_num(d["forest_frac"]) > 0
+    fr = forest.ravel()[V]
+    lab = d["fire_indicator"][1:].reshape(NT - 1, -1)[:, V]
+    st_cells = np.stack([d[k] for k in STATIC], -1).reshape(H * W, -1)[V]
+    mon_cells = {k: d[k].astype(np.float32)[:-1].reshape(NT - 1, -1)[:, V] for k in MONTHLY}
+    lab_years = years[1:]
+    lab_mon = months_[1:]                      # calendar month of the predicted month
+    lab_str = mon_str[1:]
+    test_years = set(np.asarray(P["b3_test_years"]).tolist())
+    val_years = set(np.asarray(P["b3_val_years"]).tolist())
+    splits = {
+        "B3": (np.array([y not in test_years and y not in val_years for y in lab_years]),
+               np.array([y in val_years for y in lab_years]),
+               np.array([y in test_years for y in lab_years])),
+        "B4": (lab_str <= "2016-12", (lab_str > "2016-12") & (lab_str <= "2018-12"), lab_str > "2018-12"),
+    }
+    for name, (fit_m, val_m, test_m) in splits.items():
+        print(f"[bridge_temporal] {name}: fit {fit_m.sum()} val {val_m.sum()} test {test_m.sum()} months", flush=True)
+        freq_fit = lab[fit_m].mean(0)
+        seas = np.stack([lab[fit_m & (lab_mon == m)].mean(0) if (fit_m & (lab_mon == m)).any() else freq_fit for m in range(1, 13)])
+
+        def rows(mask):
+            ti = np.where(mask)[0]
+            mm = months_[:-1][ti]                                       # calendar month of the input month t
+            Xs = [np.repeat(st_cells[None], len(ti), 0)] + [mon_cells[k][ti][..., None] for k in MONTHLY]
+            Xs += [np.broadcast_to(np.sin(2 * np.pi * mm / 12)[:, None, None], (len(ti), V.sum(), 1)),
+                   np.broadcast_to(np.cos(2 * np.pi * mm / 12)[:, None, None], (len(ti), V.sum(), 1))]
+            X = np.concatenate(Xs, -1).reshape(len(ti) * V.sum(), -1).astype(np.float32)
+            return X, lab[ti].ravel()
+
+        yte = lab[test_m].ravel()
+        pops_te = {"all": np.ones(len(yte), bool), "forest": np.tile(fr, test_m.sum())}
+        for nm, score in (("null_climatological_frequency", np.tile(freq_fit, test_m.sum())),
+                          ("null_seasonal_frequency", np.concatenate([seas[lab_mon[t] - 1] for t in np.where(test_m)[0]]))):
+            evaluate(nm, f"bridge12_{name}", yte, score, None, None, pops_te,
+                     dict(model="null", population="12 km cells x held-out months", label="monthly fire indicator (t+1)",
+                          note="fit-month statistics only; no covariates"), pred_dir=C.bridge_pred)
+        Xtr, ytr = rows(fit_m)
+        Xva, yva = rows(val_m)
+        Xte, _ = rows(test_m)
+        (Xtr, Xva, Xte), _ = pp.impute(Xtr, Xva, Xte)                  # medians from fit rows only
+        val_pops = {"all": np.ones(len(yva), bool), "forest": np.tile(fr, val_m.sum())}
         rf = RandomForestClassifier(n_jobs=N_JOBS, **RF_HP)
         rf.fit(Xtr, ytr)
-        evaluate(f"RF_monthly_cdr7{'_month' if wm else ''}", "bridge12_B3", yte, rf.predict_proba(Xte)[:, 1], yva, rf.predict_proba(Xva)[:, 1],
-                 {"all": np.ones(len(yte), bool), "forest": np.tile(fr, test_m.sum())},
-                 dict(model="RF", features="cdr7 static + monthly ndvi_anomaly_t, dryness_t" + (" + month sin/cos" if wm else ""),
-                      label="monthly fire indicator (t+1)", train_rows=len(ytr),
-                      val_pops={"all": np.ones(len(yva), bool), "forest": np.tile(fr, val_m.sum())}), pred_dir=C.bridge_pred)
+        evaluate("RF_monthly_pino15", f"bridge12_{name}", yte, rf.predict_proba(Xte)[:, 1], yva, rf.predict_proba(Xva)[:, 1], pops_te,
+                 dict(model="RF", features="15 variables at month t (+ month sin/cos)", label="monthly fire indicator (t+1)",
+                      train_rows=len(ytr), val_pops=val_pops), pred_dir=C.bridge_pred)
         del rf
-    print("[bridge] done", round(time.time() - t0), "s", flush=True)
+        mx, _ = fit_mx(Xtr, ytr, MX_HIST)
+        evaluate("MaxEnt_monthly_pino15", f"bridge12_{name}", yte, predict(mx, Xte), yva, predict(mx, Xva), pops_te,
+                 dict(model="MaxEnt", features="15 variables at month t (+ month sin/cos)", label="monthly fire indicator (t+1)",
+                      train_rows=MX_SUBSAMPLE, val_pops=val_pops), pred_dir=C.bridge_pred)
+        del mx, Xtr, Xva, Xte
+    print("[bridge_temporal] done", round(time.time() - t0), "s", flush=True)
 
 
 # --------------------------------------------------------------------------- Biswas-style
@@ -1014,7 +1096,7 @@ def make_figures(M, PA):
     import matplotlib.pyplot as plt
     from sklearn.metrics import roc_curve, precision_recall_curve
     # 1) ROC / PR, Track A, both populations
-    show = [t for t in ("RF_v2", "RF_biswas15", "MaxEnt_v2", "MaxEnt_biswas15_LQHP", "RF_cdr7static") if os.path.exists(os.path.join(C.pred, f"trackA__{t}.npz"))]
+    show = [t for t in ("RF_v2", "RF_biswas15", "MaxEnt_v2", "MaxEnt_biswas15_LQHP", "RF_minimal5") if os.path.exists(os.path.join(C.pred, f"trackA__{t}.npz"))]
     if show:
         fig, ax = plt.subplots(2, 2, figsize=(12, 10))
         for i, pop in enumerate(("all", "forest")):
@@ -1090,7 +1172,7 @@ def make_figures(M, PA):
 
 
 # --------------------------------------------------------------------------- CLI
-STAGES = ("trackA", "B1", "B2", "B3", "maxent_n", "bridge", "biswas", "map", "analyze")
+STAGES = ("trackA", "B1", "B2", "B3", "maxent_n", "bridge", "bridge_temporal", "biswas", "map", "analyze")
 
 
 def main(argv=None):
@@ -1117,6 +1199,7 @@ def main(argv=None):
         D = Data(C.parquet)
         {"trackA": lambda: exp_trackA(D, only), "B1": lambda: exp_B1(D, only), "B2": lambda: exp_B2(D, only),
          "B3": lambda: exp_B3(D), "maxent_n": lambda: exp_maxent_n(D), "bridge": lambda: exp_bridge(D),
+         "bridge_temporal": lambda: exp_bridge_temporal(D),
          "biswas": lambda: exp_biswas(D), "map": lambda: exp_map(D)}[args.stage]()
     print(f"[{args.stage}] finished in {time.time() - t0:.0f}s", flush=True)
 
